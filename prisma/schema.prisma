@@ -1,0 +1,110 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "sqlite"
+  url      = "file:./dev.db"
+}
+
+model Enquiry {
+  id              String             @id @default(cuid())
+  enquiryNumber   String             @unique
+  customerName    String
+  customerPhone   String
+  customerEmail   String?
+  customerAddress String?
+  companyName     String?
+  productSummary  String
+  estimatedAmount Float              @default(0)
+  advancePaid     Float              @default(0)
+  status          String             @default("PENDING") // ATTEMPT, REATTEMPT, PENDING, CONFIRMED, PURCHASED
+  priority        String             @default("MEDIUM")  // LOW, MEDIUM, HIGH, URGENT
+  deliveryDate    DateTime
+  followUpDate    DateTime?
+  deliveryAddress String?
+  source          String             @default("Phone Call") // WhatsApp, Phone Call, Direct Walk-in, Website, Referral
+  notes           String?
+  
+  categoryId      String?
+  category        Category?          @relation(fields: [categoryId], references: [id], onDelete: SetNull)
+  
+  items           EnquiryItem[]
+  history         EnquiryStatusLog[]
+  reminders       FollowUpReminder[]
+
+  createdAt       DateTime           @default(now())
+  updatedAt       DateTime           @updatedAt
+}
+
+model Category {
+  id          String    @id @default(cuid())
+  name        String    @unique
+  color       String    @default("#3B82F6")
+  description String?
+  slaDays     Int       @default(3)
+  features    String?   // JSON encoded string array of features/tags
+  icon        String?   @default("Folder")
+  createdAt   DateTime  @default(now())
+  updatedAt   DateTime  @updatedAt
+
+  enquiries   Enquiry[]
+}
+
+model EnquiryItem {
+  id          String   @id @default(cuid())
+  enquiryId   String
+  enquiry     Enquiry  @relation(fields: [enquiryId], references: [id], onDelete: Cascade)
+  itemName    String
+  description String?
+  quantity    Int      @default(1)
+  unitPrice   Float    @default(0)
+  totalPrice  Float    @default(0)
+  createdAt   DateTime @default(now())
+}
+
+model EnquiryStatusLog {
+  id         String   @id @default(cuid())
+  enquiryId  String
+  enquiry    Enquiry  @relation(fields: [enquiryId], references: [id], onDelete: Cascade)
+  fromStatus String?
+  toStatus   String
+  remarks    String?
+  changedBy  String   @default("Admin")
+  createdAt  DateTime @default(now())
+}
+
+model LinkedDevice {
+  id           String   @id @default(cuid())
+  token        String   @unique
+  deviceName   String
+  deviceType   String   @default("DESKTOP") // DESKTOP, MOBILE, TABLET
+  browser      String?
+  os           String?
+  ipAddress    String?
+  isRemembered Boolean  @default(true)
+  lastActive   DateTime @default(now())
+  createdAt    DateTime @default(now())
+}
+
+model DevicePairingSession {
+  id         String    @id @default(cuid())
+  code       String    @unique
+  status     String    @default("PENDING") // PENDING, LINKED, EXPIRED
+  deviceId   String?
+  deviceName String?
+  expiresAt  DateTime
+  linkedAt   DateTime?
+  createdAt  DateTime  @default(now())
+}
+
+model FollowUpReminder {
+  id           String   @id @default(cuid())
+  enquiryId    String
+  enquiry      Enquiry  @relation(fields: [enquiryId], references: [id], onDelete: Cascade)
+  title        String
+  reminderDate DateTime
+  reminderType String   @default("DELIVERY_ALERT") // DELIVERY_ALERT, ATTEMPT_FOLLOWUP, PAYMENT_DUE
+  isCompleted  Boolean  @default(false)
+  createdAt    DateTime @default(now())
+}
