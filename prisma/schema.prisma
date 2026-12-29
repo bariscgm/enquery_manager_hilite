@@ -3,12 +3,12 @@ generator client {
 }
 
 datasource db {
-  provider = "postgresql"
+  provider = "mongodb"
   url      = env("DATABASE_URL")
 }
 
 model Enquiry {
-  id              String             @id @default(cuid())
+  id              String             @id @default(auto()) @map("_id") @db.ObjectId
   enquiryNumber   String             @unique
   customerName    String
   customerPhone   String
@@ -25,10 +25,10 @@ model Enquiry {
   deliveryAddress String?
   source          String             @default("Phone Call") // WhatsApp, Phone Call, Direct Walk-in, Website, Referral
   notes           String?
-  
-  categoryId      String?
+
+  categoryId      String?            @db.ObjectId
   category        Category?          @relation(fields: [categoryId], references: [id], onDelete: SetNull)
-  
+
   items           EnquiryItem[]
   history         EnquiryStatusLog[]
   reminders       FollowUpReminder[]
@@ -38,7 +38,7 @@ model Enquiry {
 }
 
 model Category {
-  id          String    @id @default(cuid())
+  id          String    @id @default(auto()) @map("_id") @db.ObjectId
   name        String    @unique
   color       String    @default("#3B82F6")
   description String?
@@ -52,8 +52,8 @@ model Category {
 }
 
 model EnquiryItem {
-  id          String   @id @default(cuid())
-  enquiryId   String
+  id          String   @id @default(auto()) @map("_id") @db.ObjectId
+  enquiryId   String   @db.ObjectId
   enquiry     Enquiry  @relation(fields: [enquiryId], references: [id], onDelete: Cascade)
   itemName    String
   description String?
@@ -64,8 +64,8 @@ model EnquiryItem {
 }
 
 model EnquiryStatusLog {
-  id         String   @id @default(cuid())
-  enquiryId  String
+  id         String   @id @default(auto()) @map("_id") @db.ObjectId
+  enquiryId  String   @db.ObjectId
   enquiry    Enquiry  @relation(fields: [enquiryId], references: [id], onDelete: Cascade)
   fromStatus String?
   toStatus   String
@@ -75,7 +75,7 @@ model EnquiryStatusLog {
 }
 
 model LinkedDevice {
-  id           String   @id @default(cuid())
+  id           String   @id @default(auto()) @map("_id") @db.ObjectId
   token        String   @unique
   deviceName   String
   deviceType   String   @default("DESKTOP") // DESKTOP, MOBILE, TABLET
@@ -88,10 +88,10 @@ model LinkedDevice {
 }
 
 model DevicePairingSession {
-  id         String    @id @default(cuid())
+  id         String    @id @default(auto()) @map("_id") @db.ObjectId
   code       String    @unique
   status     String    @default("PENDING") // PENDING, LINKED, EXPIRED
-  deviceId   String?
+  deviceId   String?   @db.ObjectId
   deviceName String?
   expiresAt  DateTime
   linkedAt   DateTime?
@@ -99,8 +99,8 @@ model DevicePairingSession {
 }
 
 model FollowUpReminder {
-  id           String   @id @default(cuid())
-  enquiryId    String
+  id           String   @id @default(auto()) @map("_id") @db.ObjectId
+  enquiryId    String   @db.ObjectId
   enquiry      Enquiry  @relation(fields: [enquiryId], references: [id], onDelete: Cascade)
   title        String
   reminderDate DateTime

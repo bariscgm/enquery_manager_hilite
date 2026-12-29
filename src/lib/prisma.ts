@@ -1,7 +1,7 @@
 import { PrismaClient } from "@prisma/client";
 
 const globalForPrisma = global as unknown as { prisma: PrismaClient };
-const runtimeUrl = process.env.DATABASE_URL_POOLED ?? process.env.DATABASE_URL;
+const runtimeUrl = process.env.DATABASE_URL ?? process.env.MONGODB_URI;
 
 export const prisma =
   globalForPrisma.prisma ||

@@ -73,10 +73,11 @@ export const DeviceModel = {
   },
 
   async revoke(idOrToken: string) {
+    const isObjectId = /^[a-fA-F0-9]{24}$/.test(idOrToken);
     return await prisma.linkedDevice.deleteMany({
-      where: {
-        OR: [{ id: idOrToken }, { token: idOrToken }],
-      },
+      where: isObjectId
+        ? { OR: [{ id: idOrToken }, { token: idOrToken }] }
+        : { token: idOrToken },
     });
   },
 
