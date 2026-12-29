@@ -39,12 +39,12 @@ export const EnquiryModel = {
     if (params?.search) {
       const q = params.search.trim();
       where.OR = [
-        { customerName: { contains: q } },
-        { customerPhone: { contains: q } },
-        { customerEmail: { contains: q } },
-        { companyName: { contains: q } },
-        { enquiryNumber: { contains: q } },
-        { productSummary: { contains: q } },
+        { customerName: { contains: q, mode: "insensitive" } },
+        { customerPhone: { contains: q, mode: "insensitive" } },
+        { customerEmail: { contains: q, mode: "insensitive" } },
+        { companyName: { contains: q, mode: "insensitive" } },
+        { enquiryNumber: { contains: q, mode: "insensitive" } },
+        { productSummary: { contains: q, mode: "insensitive" } },
       ];
     }
 
