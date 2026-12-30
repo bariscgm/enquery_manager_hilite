@@ -114,15 +114,24 @@ export const DeviceModel = {
   },
 
   async getPairingSession(code: string) {
-    const session = await prisma.devicePairingSession.findUnique({
-      where: { code },
-    });
+    const normalized = code.trim().replace(/[^a-fA-F0-9]/g, "").toLowerCase();
+    if (!normalized) return null;
+
+    const session =
+      normalized.length === 32
+        ? await prisma.devicePairingSession.findUnique({ where: { code: normalized } })
+        : normalized.length >= 6
+          ? await prisma.devicePairingSession.findFirst({
+              where: { code: { startsWith: normalized } },
+              orderBy: { createdAt: "desc" },
+            })
+          : null;
 
     if (!session) return null;
 
     if (session.status === "PENDING" && session.expiresAt.getTime() <= Date.now()) {
       return await prisma.devicePairingSession.update({
-        where: { code },
+        where: { code: session.code },
         data: { status: "EXPIRED" },
       });
     }
@@ -137,19 +146,19 @@ export const DeviceModel = {
   ) {
     const session = await this.getPairingSession(code);
     if (!session) {
-      return { error: "Invalid pairing QR code. Please generate a new QR code.", status: 404 as const };
+      return { error: "Invalid pairing code. Please check the code or reload a new QR.", status: 404 as const };
     }
     if (session.status === "EXPIRED") {
-      return { error: "This QR code has expired. Please reload a new QR code.", status: 410 as const };
+      return { error: "This pairing code has expired. Please reload a new code on desktop.", status: 410 as const };
     }
     if (session.status === "LINKED") {
-      return { error: "This QR code has already been used to link a device.", status: 409 as const };
+      return { error: "This pairing code has already been used to link a device.", status: 409 as const };
     }
 
     const device = await this.registerOrUpdate(existingToken, input);
 
     const updatedSession = await prisma.devicePairingSession.update({
-      where: { code },
+      where: { code: session.code },
       data: {
         status: "LINKED",
         deviceId: device.id,

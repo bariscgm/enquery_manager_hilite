@@ -13,6 +13,7 @@ import {
   Wifi,
   ShieldCheck,
   X,
+  KeyRound,
 } from "lucide-react";
 import { DevicePairingSessionDTO } from "@/models/types";
 import { cn } from "@/lib/utils";
@@ -35,6 +36,8 @@ export const WhatsAppQrLinkCard: React.FC<WhatsAppQrLinkCardProps> = ({
   const [isLoading, setIsLoading] = useState<boolean>(true);
   const [error, setError] = useState<string>("");
   const [copied, setCopied] = useState(false);
+  const [copiedCode, setCopiedCode] = useState(false);
+  const [mode, setMode] = useState<"qr" | "code">("qr");
 
   const generateQrImage = useCallback(async (url: string) => {
     try {
@@ -166,6 +169,19 @@ export const WhatsAppQrLinkCard: React.FC<WhatsAppQrLinkCardProps> = ({
     }
   };
 
+  const handleCopyShortCode = async () => {
+    if (!shortCode) return;
+    try {
+      await navigator.clipboard.writeText(shortCode);
+      setCopiedCode(true);
+      setTimeout(() => setCopiedCode(false), 2000);
+    } catch {
+      // Fallback ignored
+    }
+  };
+
+  const entryPageUrl = baseUrl ? `${baseUrl}/link-device` : "/link-device";
+
   const isLocalhostHost =
     typeof window !== "undefined" &&
     (window.location.hostname === "localhost" || window.location.hostname === "127.0.0.1");
@@ -179,18 +195,36 @@ export const WhatsAppQrLinkCard: React.FC<WhatsAppQrLinkCardProps> = ({
             <QrCode className="w-4 h-4 text-white" />
           </div>
           <div>
-            <h3 className="text-sm font-bold tracking-tight">Link a Device — WhatsApp Web QR</h3>
+            <h3 className="text-sm font-bold tracking-tight">Link a Device — QR &amp; Code</h3>
             <p className="text-[11px] text-emerald-50">
-              Scan this QR code from your phone camera to pair &amp; remember a new device
+              Scan the QR code or enter the 8-character pairing code on your phone
             </p>
           </div>
         </div>
 
         <div className="flex items-center space-x-2">
-          <span className="hidden sm:inline-flex items-center space-x-1 text-[11px] font-semibold bg-white/15 px-2.5 py-1 rounded-full">
-            <ShieldCheck className="w-3.5 h-3.5" />
-            <span>End-to-End Token</span>
-          </span>
+          <div className="inline-flex items-center bg-black/15 p-0.5 rounded-lg text-[11px] font-semibold">
+            <button
+              type="button"
+              onClick={() => setMode("qr")}
+              className={cn(
+                "px-2.5 py-1 rounded-md transition-colors",
+                mode === "qr" ? "bg-white text-[#008069] shadow-xs" : "text-white hover:bg-white/10"
+              )}
+            >
+              QR Code
+            </button>
+            <button
+              type="button"
+              onClick={() => setMode("code")}
+              className={cn(
+                "px-2.5 py-1 rounded-md transition-colors",
+                mode === "code" ? "bg-white text-[#008069] shadow-xs" : "text-white hover:bg-white/10"
+              )}
+            >
+              Link Code
+            </button>
+          </div>
           {onClose && (
             <button
               onClick={onClose}
@@ -217,37 +251,56 @@ export const WhatsAppQrLinkCard: React.FC<WhatsAppQrLinkCardProps> = ({
           </div>
 
           <ol className="space-y-3 text-sm text-[#3b4a54]">
-            <li className="flex items-start space-x-3">
-              <span className="w-6 h-6 rounded-full bg-[#e7f8f4] text-[#008069] font-bold text-xs flex items-center justify-center flex-shrink-0 mt-0.5">
-                1
-              </span>
-              <span>
-                Connect your phone to the <strong>same Wi-Fi network</strong> as this computer.
-              </span>
-            </li>
-            <li className="flex items-start space-x-3">
-              <span className="w-6 h-6 rounded-full bg-[#e7f8f4] text-[#008069] font-bold text-xs flex items-center justify-center flex-shrink-0 mt-0.5">
-                2
-              </span>
-              <span>
-                Open your phone&apos;s <strong>Camera</strong> or <strong>QR Scanner</strong> app and point it at this screen.
-              </span>
-            </li>
+            {mode === "qr" ? (
+              <>
+                <li className="flex items-start space-x-3">
+                  <span className="w-6 h-6 rounded-full bg-[#e7f8f4] text-[#008069] font-bold text-xs flex items-center justify-center flex-shrink-0 mt-0.5">
+                    1
+                  </span>
+                  <span>
+                    Open your phone&apos;s <strong>Camera</strong> or <strong>QR Scanner</strong> app and point it at this screen.
+                  </span>
+                </li>
+                <li className="flex items-start space-x-3">
+                  <span className="w-6 h-6 rounded-full bg-[#e7f8f4] text-[#008069] font-bold text-xs flex items-center justify-center flex-shrink-0 mt-0.5">
+                    2
+                  </span>
+                  <span>
+                    Tap the link that pops up, verify code{" "}
+                    <span className="font-mono font-bold text-[#111b21] bg-slate-100 px-1.5 py-0.5 rounded border border-slate-200 text-xs">
+                      {shortCode || "----"}
+                    </span>
+                    , and tap <strong>Link This Device</strong>.
+                  </span>
+                </li>
+              </>
+            ) : (
+              <>
+                <li className="flex items-start space-x-3">
+                  <span className="w-6 h-6 rounded-full bg-[#e7f8f4] text-[#008069] font-bold text-xs flex items-center justify-center flex-shrink-0 mt-0.5">
+                    1
+                  </span>
+                  <span>
+                    On your phone or second device, open{" "}
+                    <span className="font-mono font-semibold text-[#111b21] bg-slate-100 px-1.5 py-0.5 rounded border border-slate-200 text-xs break-all">
+                      {entryPageUrl}
+                    </span>
+                  </span>
+                </li>
+                <li className="flex items-start space-x-3">
+                  <span className="w-6 h-6 rounded-full bg-[#e7f8f4] text-[#008069] font-bold text-xs flex items-center justify-center flex-shrink-0 mt-0.5">
+                    2
+                  </span>
+                  <span>
+                    Type the <strong>8-character code</strong> shown on the right and tap{" "}
+                    <strong>Continue</strong> → <strong>Link This Device</strong>.
+                  </span>
+                </li>
+              </>
+            )}
             <li className="flex items-start space-x-3">
               <span className="w-6 h-6 rounded-full bg-[#e7f8f4] text-[#008069] font-bold text-xs flex items-center justify-center flex-shrink-0 mt-0.5">
                 3
-              </span>
-              <span>
-                Tap the link that pops up, verify code{" "}
-                <span className="font-mono font-bold text-[#111b21] bg-slate-100 px-1.5 py-0.5 rounded border border-slate-200 text-xs">
-                  {shortCode || "----"}
-                </span>
-                , and tap <strong>Link This Device</strong>.
-              </span>
-            </li>
-            <li className="flex items-start space-x-3">
-              <span className="w-6 h-6 rounded-full bg-[#e7f8f4] text-[#008069] font-bold text-xs flex items-center justify-center flex-shrink-0 mt-0.5">
-                4
               </span>
               <span>
                 This list updates <strong>automatically</strong> with the{" "}
@@ -255,6 +308,24 @@ export const WhatsAppQrLinkCard: React.FC<WhatsAppQrLinkCardProps> = ({
               </span>
             </li>
           </ol>
+
+          <button
+            type="button"
+            onClick={() => setMode((m) => (m === "qr" ? "code" : "qr"))}
+            className="inline-flex items-center space-x-1.5 text-xs font-bold text-[#008069] hover:text-[#006a56] hover:underline"
+          >
+            {mode === "qr" ? (
+              <>
+                <KeyRound className="w-3.5 h-3.5" />
+                <span>Link with code instead</span>
+              </>
+            ) : (
+              <>
+                <QrCode className="w-3.5 h-3.5" />
+                <span>Link with QR code instead</span>
+              </>
+            )}
+          </button>
 
           {/* Pairing URL & LAN IP Info Box */}
           <div className="bg-slate-50 rounded-2xl border border-slate-200 p-3.5 space-y-2">
@@ -379,10 +450,52 @@ export const WhatsAppQrLinkCard: React.FC<WhatsAppQrLinkCardProps> = ({
                   Link Another Device
                 </button>
               </div>
-            ) : isLoading || !qrDataUrl ? (
+            ) : isLoading || (mode === "qr" && !qrDataUrl) ? (
               <div className="flex flex-col items-center space-y-2 text-slate-400">
                 <RefreshCw className="w-8 h-8 animate-spin text-[#00a884]" />
-                <span className="text-xs font-medium">Generating QR code...</span>
+                <span className="text-xs font-medium">Generating pairing code...</span>
+              </div>
+            ) : mode === "code" ? (
+              <div className="w-full px-3 text-center space-y-4">
+                <div className="w-11 h-11 rounded-2xl bg-[#e7f8f4] text-[#00a884] flex items-center justify-center mx-auto">
+                  <KeyRound className="w-5 h-5" />
+                </div>
+                <div className={cn(session?.status === "EXPIRED" && "opacity-30 blur-[2px]")}>
+                  <p className="text-[11px] font-semibold uppercase tracking-wider text-slate-400 mb-2">
+                    Enter this code on your device
+                  </p>
+                  <div className="flex items-center justify-center gap-1 font-mono text-2xl font-extrabold tracking-widest text-[#111b21] bg-slate-50 border-2 border-[#00a884]/40 rounded-xl py-3 px-2 select-all">
+                    {shortCode || "----"}
+                  </div>
+                </div>
+                {session?.status === "EXPIRED" ? (
+                  <button
+                    type="button"
+                    onClick={createSession}
+                    className="inline-flex items-center space-x-1.5 px-4 py-2 rounded-xl bg-[#00a884] hover:bg-[#008f70] text-white text-xs font-bold shadow-sm"
+                  >
+                    <RefreshCw className="w-3.5 h-3.5" />
+                    <span>Reload Code</span>
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={handleCopyShortCode}
+                    className="inline-flex items-center space-x-1.5 px-4 py-2 rounded-xl bg-[#00a884] hover:bg-[#008f70] text-white text-xs font-bold shadow-sm transition-colors"
+                  >
+                    {copiedCode ? (
+                      <>
+                        <Check className="w-3.5 h-3.5" />
+                        <span>Code Copied!</span>
+                      </>
+                    ) : (
+                      <>
+                        <Copy className="w-3.5 h-3.5" />
+                        <span>Copy Code</span>
+                      </>
+                    )}
+                  </button>
+                )}
               </div>
             ) : (
               <>

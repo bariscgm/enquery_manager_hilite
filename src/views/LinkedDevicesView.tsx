@@ -99,7 +99,7 @@ export const LinkedDevicesView: React.FC<LinkedDevicesViewProps> = ({
               className="flex items-center space-x-2 px-4 py-2 rounded-xl bg-[#00a884] hover:bg-[#008f70] text-white text-xs font-bold transition-all shadow-sm active:scale-95"
             >
               <QrCode className="w-4 h-4" />
-              <span>{showQrScanner ? "Hide WhatsApp Web QR" : "Link a Device (QR)"}</span>
+              <span>{showQrScanner ? "Hide QR / Link Code" : "Link a Device (QR / Code)"}</span>
             </button>
 
             <button
