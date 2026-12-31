@@ -26,3 +26,6 @@ next-env.d.ts
 # Local SQLite databases
 prisma/*.db
 prisma/*.db-journal
+
+# Local WhatsApp Web session credentials
+.whatsapp-auth/

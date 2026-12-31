@@ -18,6 +18,7 @@ import {
 import { LinkedDeviceDTO } from "@/models/types";
 import { cn } from "@/lib/utils";
 import { WhatsAppQrLinkCard } from "@/views/WhatsAppQrLinkCard";
+import { WhatsAppConnectCard } from "@/views/WhatsAppConnectCard";
 
 interface LinkedDevicesViewProps {
   devices: LinkedDeviceDTO[];
@@ -127,6 +128,9 @@ export const LinkedDevicesView: React.FC<LinkedDevicesViewProps> = ({
           </div>
         </div>
       </div>
+
+      {/* Real WhatsApp Account QR Connection */}
+      <WhatsAppConnectCard />
 
       {/* WhatsApp Web Style QR Pairing Panel */}
       {showQrScanner && (
