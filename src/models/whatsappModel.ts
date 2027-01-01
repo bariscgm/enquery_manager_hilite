@@ -1,3 +1,4 @@
+import os from "os";
 import path from "path";
 import fs from "fs";
 import pino from "pino";
@@ -41,7 +42,9 @@ function getState(): WhatsAppGlobalState {
   return globalForWa.__whatsappState;
 }
 
-const AUTH_DIR = path.join(process.cwd(), ".whatsapp-auth");
+const AUTH_DIR =
+  process.env.WHATSAPP_AUTH_DIR ||
+  path.join(os.homedir(), ".enquiryflow-whatsapp-auth");
 
 function extractPhoneFromJid(jid?: string | null): string | null {
   if (!jid) return null;
