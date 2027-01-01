@@ -1,5 +1,21 @@
-import prisma from "@/lib/prisma";
+import supabase from "@/lib/supabaseDb";
 import { CreateEnquiryInput, EnquiryStatus, PriorityLevel } from "./types";
+
+function normalizeEnquiryRelations(e: any) {
+  return {
+    ...e,
+    items: e.items || [],
+    history: [...(e.history || [])].sort(
+      (a: any, b: any) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()
+    ),
+    reminders: [...(e.reminders || [])]
+      .filter((r: any) => !r.isCompleted)
+      .sort(
+        (a: any, b: any) =>
+          new Date(a.reminderDate).getTime() - new Date(b.reminderDate).getTime()
+      ),
+  };
+}
 
 export const EnquiryModel = {
   async getAll(params?: {
@@ -12,91 +28,87 @@ export const EnquiryModel = {
     sortBy?: "deliveryDate" | "createdAt" | "customerName" | "estimatedAmount";
     sortOrder?: "asc" | "desc";
   }) {
-    const where: any = {};
+    let query = supabase
+      .from("Enquiry")
+      .select(
+        "*, category:Category(*), items:EnquiryItem(*), history:EnquiryStatusLog(*), reminders:FollowUpReminder(*)"
+      );
 
     if (params?.status) {
-      where.status = params.status;
+      query = query.eq("status", params.status);
     }
 
     if (params?.categoryId) {
-      where.categoryId = params.categoryId;
+      query = query.eq("categoryId", params.categoryId);
     }
 
     if (params?.priority) {
-      where.priority = params.priority;
+      query = query.eq("priority", params.priority);
     }
 
-    if (params?.deliveryDateFrom || params?.deliveryDateTo) {
-      where.deliveryDate = {};
-      if (params.deliveryDateFrom) {
-        where.deliveryDate.gte = params.deliveryDateFrom;
-      }
-      if (params.deliveryDateTo) {
-        where.deliveryDate.lte = params.deliveryDateTo;
-      }
+    if (params?.deliveryDateFrom) {
+      query = query.gte("deliveryDate", params.deliveryDateFrom.toISOString());
+    }
+
+    if (params?.deliveryDateTo) {
+      query = query.lte("deliveryDate", params.deliveryDateTo.toISOString());
     }
 
     if (params?.search) {
-      const q = params.search.trim();
-      where.OR = [
-        { customerName: { contains: q, mode: "insensitive" } },
-        { customerPhone: { contains: q, mode: "insensitive" } },
-        { customerEmail: { contains: q, mode: "insensitive" } },
-        { companyName: { contains: q, mode: "insensitive" } },
-        { enquiryNumber: { contains: q, mode: "insensitive" } },
-        { productSummary: { contains: q, mode: "insensitive" } },
-      ];
+      const q = params.search.trim().replace(/,/g, " ");
+      query = query.or(
+        `customerName.ilike.%${q}%,customerPhone.ilike.%${q}%,customerEmail.ilike.%${q}%,companyName.ilike.%${q}%,enquiryNumber.ilike.%${q}%,productSummary.ilike.%${q}%`
+      );
     }
 
-    const orderBy: any = {};
     const field = params?.sortBy || "createdAt";
-    const direction = params?.sortOrder || "desc";
-    orderBy[field] = direction;
+    const ascending = (params?.sortOrder || "desc") === "asc";
+    query = query.order(field, { ascending });
 
-    return await prisma.enquiry.findMany({
-      where,
-      orderBy,
-      include: {
-        category: true,
-        items: true,
-        history: {
-          orderBy: { createdAt: "desc" },
-        },
-        reminders: {
-          where: { isCompleted: false },
-          orderBy: { reminderDate: "asc" },
-        },
-      },
-    });
+    const { data, error } = await query;
+    if (error) throw new Error(error.message);
+
+    return (data || []).map(normalizeEnquiryRelations);
   },
 
   async getById(id: string) {
-    return await prisma.enquiry.findUnique({
-      where: { id },
-      include: {
-        category: true,
-        items: true,
-        history: {
-          orderBy: { createdAt: "desc" },
-        },
-        reminders: {
-          orderBy: { reminderDate: "asc" },
-        },
-      },
-    });
+    const { data, error } = await supabase
+      .from("Enquiry")
+      .select(
+        "*, category:Category(*), items:EnquiryItem(*), history:EnquiryStatusLog(*), reminders:FollowUpReminder(*)"
+      )
+      .eq("id", id)
+      .single();
+
+    if (error && error.code !== "PGRST116") throw new Error(error.message);
+    if (!data) return null;
+
+    return {
+      ...data,
+      items: data.items || [],
+      history: [...(data.history || [])].sort(
+        (a: any, b: any) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()
+      ),
+      reminders: [...(data.reminders || [])].sort(
+        (a: any, b: any) =>
+          new Date(a.reminderDate).getTime() - new Date(b.reminderDate).getTime()
+      ),
+    };
   },
 
   async generateEnquiryNumber(): Promise<string> {
     const today = new Date();
-    const prefix = `ENQ-${today.getFullYear().toString().slice(-2)}${(today.getMonth() + 1).toString().padStart(2, "0")}`;
-    const count = await prisma.enquiry.count({
-      where: {
-        enquiryNumber: {
-          startsWith: prefix,
-        },
-      },
-    });
-    return `${prefix}-${(count + 1).toString().padStart(4, "0")}`;
+    const prefix = `ENQ-${today.getFullYear().toString().slice(-2)}${(today.getMonth() + 1)
+      .toString()
+      .padStart(2, "0")}`;
+
+    const { count, error } = await supabase
+      .from("Enquiry")
+      .select("id", { count: "exact", head: true })
+      .like("enquiryNumber", `${prefix}%`);
+
+    if (error) throw new Error(error.message);
+    return `${prefix}-${((count || 0) + 1).toString().padStart(4, "0")}`;
   },
 
   async create(data: CreateEnquiryInput) {
@@ -117,14 +129,14 @@ export const EnquiryModel = {
       };
     });
 
-    const estimatedAmount = data.estimatedAmount !== undefined 
-      ? Number(data.estimatedAmount) 
-      : itemsTotal;
+    const estimatedAmount =
+      data.estimatedAmount !== undefined ? Number(data.estimatedAmount) : itemsTotal;
 
     const initialStatus = data.status || "PENDING";
 
-    const enquiry = await prisma.enquiry.create({
-      data: {
+    const { data: created, error } = await supabase
+      .from("Enquiry")
+      .insert({
         enquiryNumber,
         customerName: data.customerName,
         customerPhone: data.customerPhone,
@@ -136,81 +148,86 @@ export const EnquiryModel = {
         advancePaid: Number(data.advancePaid) || 0,
         status: initialStatus,
         priority: data.priority || "MEDIUM",
-        deliveryDate,
-        followUpDate,
+        deliveryDate: deliveryDate.toISOString(),
+        followUpDate: followUpDate ? followUpDate.toISOString() : null,
         deliveryAddress: data.deliveryAddress || data.customerAddress || null,
         source: data.source || "Phone Call",
         notes: data.notes || null,
         categoryId: data.categoryId || null,
-        items: {
-          create: itemsData,
-        },
-        history: {
-          create: {
-            fromStatus: null,
-            toStatus: initialStatus,
-            remarks: `Enquiry initialized with status ${initialStatus} and delivery scheduled for ${deliveryDate.toISOString().split("T")[0]}`,
-            changedBy: "Admin",
-          },
-        },
-        reminders: {
-          create: [
-            {
-              title: `Delivery scheduled for ${data.customerName}`,
-              reminderDate: deliveryDate,
-              reminderType: "DELIVERY_ALERT",
-            },
-          ],
-        },
-      },
-      include: {
-        category: true,
-        items: true,
-        history: true,
-        reminders: true,
-      },
+      })
+      .select()
+      .single();
+
+    if (error) throw new Error(error.message);
+
+    if (itemsData.length > 0) {
+      const { error: itemsErr } = await supabase
+        .from("EnquiryItem")
+        .insert(itemsData.map((item) => ({ ...item, enquiryId: created.id })));
+      if (itemsErr) throw new Error(itemsErr.message);
+    }
+
+    await supabase.from("EnquiryStatusLog").insert({
+      enquiryId: created.id,
+      fromStatus: null,
+      toStatus: initialStatus,
+      remarks: `Enquiry initialized with status ${initialStatus} and delivery scheduled for ${deliveryDate.toISOString().split("T")[0]}`,
+      changedBy: "Admin",
     });
 
-    return enquiry;
+    await supabase.from("FollowUpReminder").insert({
+      enquiryId: created.id,
+      title: `Delivery scheduled for ${data.customerName}`,
+      reminderDate: deliveryDate.toISOString(),
+      reminderType: "DELIVERY_ALERT",
+    });
+
+    return await this.getById(created.id);
   },
 
-  async updateStatus(id: string, newStatus: EnquiryStatus, remarks?: string, changedBy: string = "Admin") {
-    const existing = await prisma.enquiry.findUnique({
-      where: { id },
-      select: { status: true },
-    });
+  async updateStatus(
+    id: string,
+    newStatus: EnquiryStatus,
+    remarks?: string,
+    changedBy: string = "Admin"
+  ) {
+    const { data: existing, error: fetchErr } = await supabase
+      .from("Enquiry")
+      .select("status")
+      .eq("id", id)
+      .single();
 
-    if (!existing) {
+    if (fetchErr || !existing) {
       throw new Error(`Enquiry with id ${id} not found`);
     }
 
-    const updated = await prisma.enquiry.update({
-      where: { id },
-      data: {
+    const { error: updateErr } = await supabase
+      .from("Enquiry")
+      .update({
         status: newStatus,
-        history: {
-          create: {
-            fromStatus: existing.status,
-            toStatus: newStatus,
-            remarks: remarks || `Status changed from ${existing.status} to ${newStatus}`,
-            changedBy,
-          },
-        },
-      },
-      include: {
-        category: true,
-        items: true,
-        history: {
-          orderBy: { createdAt: "desc" },
-        },
-      },
+        updatedAt: new Date().toISOString(),
+      })
+      .eq("id", id);
+
+    if (updateErr) throw new Error(updateErr.message);
+
+    const { error: logErr } = await supabase.from("EnquiryStatusLog").insert({
+      enquiryId: id,
+      fromStatus: existing.status,
+      toStatus: newStatus,
+      remarks: remarks || `Status changed from ${existing.status} to ${newStatus}`,
+      changedBy,
     });
 
-    return updated;
+    if (logErr) throw new Error(logErr.message);
+
+    return await this.getById(id);
   },
 
   async update(id: string, data: Partial<CreateEnquiryInput>) {
-    const updateData: any = {};
+    const updateData: Record<string, any> = {
+      updatedAt: new Date().toISOString(),
+    };
 
     if (data.customerName !== undefined) updateData.customerName = data.customerName;
     if (data.customerPhone !== undefined) updateData.customerPhone = data.customerPhone;
@@ -224,32 +241,26 @@ export const EnquiryModel = {
     if (data.deliveryAddress !== undefined) updateData.deliveryAddress = data.deliveryAddress;
     if (data.source !== undefined) updateData.source = data.source;
     if (data.notes !== undefined) updateData.notes = data.notes;
-    if (data.categoryId !== undefined) updateData.categoryId = data.categoryId;
+    if (data.categoryId !== undefined) updateData.categoryId = data.categoryId || null;
 
     if (data.deliveryDate) {
-      updateData.deliveryDate = new Date(data.deliveryDate);
+      updateData.deliveryDate = new Date(data.deliveryDate).toISOString();
     }
     if (data.followUpDate !== undefined) {
-      updateData.followUpDate = data.followUpDate ? new Date(data.followUpDate) : null;
+      updateData.followUpDate = data.followUpDate
+        ? new Date(data.followUpDate).toISOString()
+        : null;
     }
 
-    return await prisma.enquiry.update({
-      where: { id },
-      data: updateData,
-      include: {
-        category: true,
-        items: true,
-        history: {
-          orderBy: { createdAt: "desc" },
-        },
-        reminders: true,
-      },
-    });
+    const { error } = await supabase.from("Enquiry").update(updateData).eq("id", id);
+    if (error) throw new Error(error.message);
+
+    return await this.getById(id);
   },
 
   async delete(id: string) {
-    return await prisma.enquiry.delete({
-      where: { id },
-    });
+    const { error } = await supabase.from("Enquiry").delete().eq("id", id);
+    if (error) throw new Error(error.message);
+    return { id };
   },
 };

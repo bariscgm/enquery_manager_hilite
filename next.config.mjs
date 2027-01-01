@@ -1,9 +1,7 @@
 /** @type {import('next').NextConfig} */
 const nextConfig = {
   reactStrictMode: true,
-  experimental: {
-    serverComponentsExternalPackages: ["@whiskeysockets/baileys", "pino"],
-  },
+  serverExternalPackages: ["@whiskeysockets/baileys", "pino"],
 };
 
 export default nextConfig;

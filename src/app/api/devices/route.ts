@@ -4,7 +4,7 @@ import { cookies } from "next/headers";
 
 export async function GET(request: NextRequest) {
   try {
-    const cookieStore = cookies();
+    const cookieStore = await cookies();
     const currentToken = cookieStore.get("eq_device_token")?.value;
     const result = await DeviceController.list(currentToken);
     return NextResponse.json(result);
@@ -15,7 +15,7 @@ export async function GET(request: NextRequest) {
 
 export async function POST(request: NextRequest) {
   try {
-    const cookieStore = cookies();
+    const cookieStore = await cookies();
     const currentToken = cookieStore.get("eq_device_token")?.value;
     const result = await DeviceController.syncDevice(request.headers, currentToken);
 

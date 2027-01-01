@@ -1,12 +1,14 @@
-import prisma from "@/lib/prisma";
+import supabase from "@/lib/supabaseDb";
 
 export const AnalyticsController = {
   async getDashboardSummary() {
-    const enquiries = await prisma.enquiry.findMany({
-      include: {
-        category: true,
-      },
-    });
+    const { data: enquiriesData, error } = await supabase
+      .from("Enquiry")
+      .select("*, category:Category(*)");
+
+    if (error) throw new Error(error.message);
+
+    const enquiries = enquiriesData || [];
 
     const statusCounts = {
       ATTEMPT: 0,
@@ -20,7 +22,10 @@ export const AnalyticsController = {
     let totalPurchasedValue = 0;
     let totalAdvanceCollected = 0;
 
-    const categoryStats: Record<string, { count: number; name: string; color: string; value: number }> = {};
+    const categoryStats: Record<
+      string,
+      { count: number; name: string; color: string; value: number }
+    > = {};
 
     const now = new Date();
     const todayStr = now.toISOString().split("T")[0];
@@ -40,7 +45,6 @@ export const AnalyticsController = {
         totalPurchasedValue += e.estimatedAmount;
       }
 
-      // Delivery urgency
       if (e.status !== "PURCHASED") {
         const delivStr = new Date(e.deliveryDate).toISOString().split("T")[0];
         if (delivStr < todayStr) {
@@ -50,12 +54,10 @@ export const AnalyticsController = {
         }
       }
 
-      // Reattempt urgency
       if (e.status === "REATTEMPT" || e.priority === "URGENT") {
         urgentFollowUps++;
       }
 
-      // Category breakdown
       const catKey = e.categoryId || "uncategorized";
       const catName = e.category?.name || "Uncategorized";
       const catColor = e.category?.color || "#94A3B8";
@@ -68,9 +70,8 @@ export const AnalyticsController = {
     }
 
     const totalEnquiries = enquiries.length;
-    const conversionRate = totalEnquiries > 0
-      ? Math.round((statusCounts.PURCHASED / totalEnquiries) * 100)
-      : 0;
+    const conversionRate =
+      totalEnquiries > 0 ? Math.round((statusCounts.PURCHASED / totalEnquiries) * 100) : 0;
 
     return {
       success: true,

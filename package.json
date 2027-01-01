@@ -4,7 +4,7 @@
   "private": true,
   "scripts": {
     "dev": "next dev",
-    "build": "prisma generate && next build",
+    "build": "next build --webpack",
     "start": "next start",
     "lint": "next lint",
     "prisma:generate": "prisma generate",
@@ -21,7 +21,7 @@
     "clsx": "^2.1.1",
     "date-fns": "^3.6.0",
     "lucide-react": "^0.460.0",
-    "next": "^14.2.18",
+    "next": "^16.5.3",
     "pino": "^10.4.0",
     "qrcode": "^1.5.4",
     "react": "^18.3.1",

@@ -7,7 +7,7 @@ export const dynamic = "force-dynamic";
 export async function POST(request: NextRequest) {
   try {
     const body = await request.json();
-    const cookieStore = cookies();
+    const cookieStore = await cookies();
     const existingToken = cookieStore.get("eq_device_token")?.value;
 
     const result = await DeviceController.confirmPairing(body.code, request.headers, {

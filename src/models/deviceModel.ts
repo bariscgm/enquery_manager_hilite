@@ -1,5 +1,5 @@
-import prisma from "@/lib/prisma";
 import crypto from "crypto";
+import supabase from "@/lib/supabaseDb";
 
 export interface RegisterDeviceInput {
   deviceName: string;
@@ -12,45 +12,57 @@ export interface RegisterDeviceInput {
 
 export const DeviceModel = {
   async getAll() {
-    return await prisma.linkedDevice.findMany({
-      orderBy: { lastActive: "desc" },
-    });
+    const { data, error } = await supabase
+      .from("LinkedDevice")
+      .select("*")
+      .order("lastActive", { ascending: false });
+
+    if (error) throw new Error(error.message);
+    return data || [];
   },
 
   async getByToken(token: string) {
-    return await prisma.linkedDevice.findUnique({
-      where: { token },
-    });
+    const { data, error } = await supabase
+      .from("LinkedDevice")
+      .select("*")
+      .eq("token", token)
+      .single();
+
+    if (error && error.code !== "PGRST116") throw new Error(error.message);
+    return data || null;
   },
 
   async registerOrUpdate(token: string | null, input: RegisterDeviceInput) {
-    const now = new Date();
+    const now = new Date().toISOString();
 
     if (token) {
-      const existing = await prisma.linkedDevice.findUnique({
-        where: { token },
-      });
-
+      const existing = await this.getByToken(token);
       if (existing) {
-        return await prisma.linkedDevice.update({
-          where: { token },
-          data: {
+        const { data: updated, error } = await supabase
+          .from("LinkedDevice")
+          .update({
             lastActive: now,
             ipAddress: input.ipAddress || existing.ipAddress,
             browser: input.browser || existing.browser,
             os: input.os || existing.os,
             deviceName: input.deviceName || existing.deviceName,
-            isRemembered: input.isRemembered !== undefined ? input.isRemembered : existing.isRemembered,
-          },
-        });
+            isRemembered:
+              input.isRemembered !== undefined ? input.isRemembered : existing.isRemembered,
+          })
+          .eq("token", token)
+          .select()
+          .single();
+
+        if (error) throw new Error(error.message);
+        return updated;
       }
     }
 
-    // Generate new unique token for device linking
     const newToken = crypto.randomBytes(32).toString("hex");
 
-    return await prisma.linkedDevice.create({
-      data: {
+    const { data: created, error } = await supabase
+      .from("LinkedDevice")
+      .insert({
         token: newToken,
         deviceName: input.deviceName || "Admin Browser",
         deviceType: input.deviceType || "DESKTOP",
@@ -59,84 +71,124 @@ export const DeviceModel = {
         ipAddress: input.ipAddress || "127.0.0.1",
         isRemembered: input.isRemembered ?? true,
         lastActive: now,
-      },
-    });
+      })
+      .select()
+      .single();
+
+    if (error) throw new Error(error.message);
+    return created;
   },
 
   async heartbeat(token: string) {
-    return await prisma.linkedDevice.update({
-      where: { token },
-      data: {
-        lastActive: new Date(),
-      },
-    });
+    const { data, error } = await supabase
+      .from("LinkedDevice")
+      .update({ lastActive: new Date().toISOString() })
+      .eq("token", token)
+      .select()
+      .single();
+
+    if (error) throw new Error(error.message);
+    return data;
   },
 
   async revoke(idOrToken: string) {
-    const isObjectId = /^[a-fA-F0-9]{24}$/.test(idOrToken);
-    return await prisma.linkedDevice.deleteMany({
-      where: isObjectId
-        ? { OR: [{ id: idOrToken }, { token: idOrToken }] }
-        : { token: idOrToken },
-    });
+    const { error } = await supabase
+      .from("LinkedDevice")
+      .delete()
+      .or(`id.eq.${idOrToken},token.eq.${idOrToken}`);
+
+    if (error) throw new Error(error.message);
+    return { deleted: true };
   },
 
   async toggleRemember(token: string, isRemembered: boolean) {
-    return await prisma.linkedDevice.update({
-      where: { token },
-      data: { isRemembered },
-    });
+    const { data, error } = await supabase
+      .from("LinkedDevice")
+      .update({ isRemembered })
+      .eq("token", token)
+      .select()
+      .single();
+
+    if (error) throw new Error(error.message);
+    return data;
   },
 
   async createPairingSession(ttlSeconds: number = 60) {
-    const now = new Date();
-    const expiresAt = new Date(now.getTime() + ttlSeconds * 1000);
+    const now = Date.now();
+    const expiresAt = new Date(now + ttlSeconds * 1000).toISOString();
+    const cutoff = new Date(now - 10 * 60 * 1000).toISOString();
 
-    // Clean up old expired sessions
-    await prisma.devicePairingSession.deleteMany({
-      where: {
-        OR: [
-          { expiresAt: { lt: new Date(now.getTime() - 10 * 60 * 1000) } },
-          { status: "EXPIRED", createdAt: { lt: new Date(now.getTime() - 10 * 60 * 1000) } },
-        ],
-      },
-    });
+    await supabase
+      .from("DevicePairingSession")
+      .delete()
+      .lt("expiresAt", cutoff);
 
     const code = crypto.randomBytes(16).toString("hex");
 
-    return await prisma.devicePairingSession.create({
-      data: {
+    const { data, error } = await supabase
+      .from("DevicePairingSession")
+      .insert({
         code,
         status: "PENDING",
         expiresAt,
-      },
-    });
+      })
+      .select()
+      .single();
+
+    if (error) throw new Error(error.message);
+
+    return {
+      ...data,
+      expiresAt: new Date(data.expiresAt),
+      linkedAt: data.linkedAt ? new Date(data.linkedAt) : null,
+    };
   },
 
   async getPairingSession(code: string) {
     const normalized = code.trim().replace(/[^a-fA-F0-9]/g, "").toLowerCase();
     if (!normalized) return null;
 
-    const session =
-      normalized.length === 32
-        ? await prisma.devicePairingSession.findUnique({ where: { code: normalized } })
-        : normalized.length >= 6
-          ? await prisma.devicePairingSession.findFirst({
-              where: { code: { startsWith: normalized } },
-              orderBy: { createdAt: "desc" },
-            })
-          : null;
+    let session: any = null;
+
+    if (normalized.length === 32) {
+      const { data, error } = await supabase
+        .from("DevicePairingSession")
+        .select("*")
+        .eq("code", normalized)
+        .single();
+      if (error && error.code !== "PGRST116") throw new Error(error.message);
+      session = data;
+    } else if (normalized.length >= 6) {
+      const { data, error } = await supabase
+        .from("DevicePairingSession")
+        .select("*")
+        .like("code", `${normalized}%`)
+        .order("createdAt", { ascending: false })
+        .limit(1);
+      if (error) throw new Error(error.message);
+      session = data?.[0] || null;
+    }
 
     if (!session) return null;
 
-    if (session.status === "PENDING" && session.expiresAt.getTime() <= Date.now()) {
-      return await prisma.devicePairingSession.update({
-        where: { code: session.code },
-        data: { status: "EXPIRED" },
-      });
+    const expiresAtDate = new Date(session.expiresAt);
+    if (session.status === "PENDING" && expiresAtDate.getTime() <= Date.now()) {
+      const { data: updated, error } = await supabase
+        .from("DevicePairingSession")
+        .update({ status: "EXPIRED" })
+        .eq("code", session.code)
+        .select()
+        .single();
+
+      if (error) throw new Error(error.message);
+      session = updated;
     }
 
-    return session;
+    return {
+      ...session,
+      expiresAt: new Date(session.expiresAt),
+      linkedAt: session.linkedAt ? new Date(session.linkedAt) : null,
+    };
   },
 
   async completePairingSession(
@@ -146,27 +198,47 @@ export const DeviceModel = {
   ) {
     const session = await this.getPairingSession(code);
     if (!session) {
-      return { error: "Invalid pairing code. Please check the code or reload a new QR.", status: 404 as const };
+      return {
+        error: "Invalid pairing code. Please check the code or reload a new QR.",
+        status: 404 as const,
+      };
     }
     if (session.status === "EXPIRED") {
-      return { error: "This pairing code has expired. Please reload a new code on desktop.", status: 410 as const };
+      return {
+        error: "This pairing code has expired. Please reload a new code on desktop.",
+        status: 410 as const,
+      };
     }
     if (session.status === "LINKED") {
-      return { error: "This pairing code has already been used to link a device.", status: 409 as const };
+      return {
+        error: "This pairing code has already been used to link a device.",
+        status: 409 as const,
+      };
     }
 
     const device = await this.registerOrUpdate(existingToken, input);
 
-    const updatedSession = await prisma.devicePairingSession.update({
-      where: { code: session.code },
-      data: {
+    const { data: updatedSession, error } = await supabase
+      .from("DevicePairingSession")
+      .update({
         status: "LINKED",
         deviceId: device.id,
         deviceName: device.deviceName,
-        linkedAt: new Date(),
-      },
-    });
+        linkedAt: new Date().toISOString(),
+      })
+      .eq("code", session.code)
+      .select()
+      .single();
 
-    return { device, session: updatedSession };
+    if (error) throw new Error(error.message);
+
+    return {
+      device,
+      session: {
+        ...updatedSession,
+        expiresAt: new Date(updatedSession.expiresAt),
+        linkedAt: updatedSession.linkedAt ? new Date(updatedSession.linkedAt) : null,
+      },
+    };
   },
 };
