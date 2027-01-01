@@ -11,6 +11,26 @@ export type WhatsAppConnectionStatus =
   | "SERVERLESS_UNSUPPORTED"
   | "ERROR";
 
+export interface WhatsAppChatMessage {
+  id: string;
+  chatJid: string;
+  senderName: string;
+  phone: string;
+  text: string;
+  fromMe: boolean;
+  timestamp: number;
+}
+
+export interface WhatsAppInboxChat {
+  chatJid: string;
+  name: string;
+  phone: string;
+  lastMessage: string;
+  lastTimestamp: number;
+  messageCount: number;
+  messages: WhatsAppChatMessage[];
+}
+
 interface WhatsAppGlobalState {
   sock: any | null;
   status: WhatsAppConnectionStatus;
@@ -20,6 +40,7 @@ interface WhatsAppGlobalState {
   lastError: string | null;
   connectedAt: string | null;
   isInitializing: boolean;
+  messages: WhatsAppChatMessage[];
 }
 
 const globalForWa = globalThis as unknown as {
@@ -37,9 +58,77 @@ function getState(): WhatsAppGlobalState {
       lastError: null,
       connectedAt: null,
       isInitializing: false,
+      messages: [],
     };
   }
+  if (!globalForWa.__whatsappState.messages) {
+    globalForWa.__whatsappState.messages = [];
+  }
   return globalForWa.__whatsappState;
+}
+
+function extractMessageText(message: any): string {
+  if (!message) return "";
+  if (message.conversation) return message.conversation;
+  if (message.extendedTextMessage?.text) return message.extendedTextMessage.text;
+  if (message.imageMessage) {
+    return message.imageMessage.caption
+      ? `[Image] ${message.imageMessage.caption}`
+      : "[Image]";
+  }
+  if (message.videoMessage) {
+    return message.videoMessage.caption
+      ? `[Video] ${message.videoMessage.caption}`
+      : "[Video]";
+  }
+  if (message.audioMessage) return "[Audio message]";
+  if (message.documentMessage) {
+    return `[Document] ${message.documentMessage.fileName || "File"}`;
+  }
+  if (message.buttonsResponseMessage?.selectedDisplayText) {
+    return message.buttonsResponseMessage.selectedDisplayText;
+  }
+  if (message.listResponseMessage?.title) {
+    return message.listResponseMessage.title;
+  }
+  return "";
+}
+
+function recordMessages(rawMessages: any[]) {
+  const s = getState();
+  const seen = new Set(s.messages.map((m) => m.id));
+
+  for (const msg of rawMessages || []) {
+    const jid: string | undefined = msg?.key?.remoteJid;
+    if (!jid || jid === "status@broadcast" || jid.endsWith("@broadcast")) continue;
+
+    const text = extractMessageText(msg.message);
+    if (!text) continue;
+
+    const id = msg.key?.id || `${jid}-${Date.now()}-${Math.random()}`;
+    if (seen.has(id)) continue;
+    seen.add(id);
+
+    const rawTs = Number(msg.messageTimestamp || 0);
+    const timestamp = rawTs > 0 ? (rawTs > 1e12 ? rawTs : rawTs * 1000) : Date.now();
+    const phone = extractPhoneFromJid(jid) || jid;
+    const fromMe = Boolean(msg.key?.fromMe);
+    const senderName = fromMe ? "You" : msg.pushName || phone;
+
+    s.messages.push({
+      id,
+      chatJid: jid,
+      senderName,
+      phone,
+      text,
+      fromMe,
+      timestamp,
+    });
+  }
+
+  if (s.messages.length > 300) {
+    s.messages = s.messages.slice(-300);
+  }
 }
 
 const AUTH_DIR =
@@ -126,6 +215,18 @@ export const WhatsAppModel = {
       s.sock = sock;
 
       sock.ev.on("creds.update", saveCreds);
+
+      sock.ev.on("messages.upsert", (payload: { messages?: any[] }) => {
+        if (payload?.messages?.length) {
+          recordMessages(payload.messages);
+        }
+      });
+
+      sock.ev.on("messaging-history.set", (payload: { messages?: any[] }) => {
+        if (payload?.messages?.length) {
+          recordMessages(payload.messages.slice(-100));
+        }
+      });
 
       await new Promise<void>((resolve) => {
         let resolved = false;
@@ -229,8 +330,46 @@ export const WhatsAppModel = {
     s.connectedAt = null;
     s.lastError = null;
     s.isInitializing = false;
+    s.messages = [];
 
     return this.getStatus();
+  },
+
+  getInbox(): WhatsAppInboxChat[] {
+    const s = getState();
+    const byChat = new Map<string, WhatsAppInboxChat>();
+
+    for (const msg of s.messages) {
+      const existing = byChat.get(msg.chatJid);
+      if (!existing) {
+        byChat.set(msg.chatJid, {
+          chatJid: msg.chatJid,
+          name: msg.fromMe ? msg.phone : msg.senderName,
+          phone: msg.phone,
+          lastMessage: msg.text,
+          lastTimestamp: msg.timestamp,
+          messageCount: 1,
+          messages: [msg],
+        });
+      } else {
+        existing.messages.push(msg);
+        existing.messageCount++;
+        if (!msg.fromMe && msg.senderName && msg.senderName !== msg.phone) {
+          existing.name = msg.senderName;
+        }
+        if (msg.timestamp >= existing.lastTimestamp) {
+          existing.lastTimestamp = msg.timestamp;
+          existing.lastMessage = msg.text;
+        }
+      }
+    }
+
+    const chats = Array.from(byChat.values());
+    for (const chat of chats) {
+      chat.messages.sort((a, b) => a.timestamp - b.timestamp);
+    }
+    chats.sort((a, b) => b.lastTimestamp - a.lastTimestamp);
+    return chats;
   },
 
   async sendMessage(phone: string, text: string) {
@@ -246,8 +385,24 @@ export const WhatsAppModel = {
 
     const jid = `${digits}@s.whatsapp.net`;
     const sent = await s.sock.sendMessage(jid, { text });
+    const messageId = sent?.key?.id || `out-${Date.now()}`;
+
+    s.messages.push({
+      id: messageId,
+      chatJid: jid,
+      senderName: "You",
+      phone: `+${digits}`,
+      text,
+      fromMe: true,
+      timestamp: Date.now(),
+    });
+
+    if (s.messages.length > 300) {
+      s.messages = s.messages.slice(-300);
+    }
+
     return {
-      messageId: sent?.key?.id || null,
+      messageId,
       to: `+${digits}`,
     };
   },

@@ -11,6 +11,9 @@ import {
   AlertTriangle,
   QrCode,
   Phone,
+  Inbox,
+  Plus,
+  User,
 } from "lucide-react";
 import { cn } from "@/lib/utils";
 
@@ -32,6 +35,26 @@ interface WhatsAppStateDTO {
   isServerless: boolean;
 }
 
+interface WhatsAppMessageItem {
+  id: string;
+  chatJid: string;
+  senderName: string;
+  phone: string;
+  text: string;
+  fromMe: boolean;
+  timestamp: number;
+}
+
+interface WhatsAppInboxChat {
+  chatJid: string;
+  name: string;
+  phone: string;
+  lastMessage: string;
+  lastTimestamp: number;
+  messageCount: number;
+  messages: WhatsAppMessageItem[];
+}
+
 export const WhatsAppConnectCard: React.FC = () => {
   const [waState, setWaState] = useState<WhatsAppStateDTO>({
     status: "DISCONNECTED",
@@ -45,9 +68,13 @@ export const WhatsAppConnectCard: React.FC = () => {
   const [qrImage, setQrImage] = useState<string>("");
   const [isActionLoading, setIsActionLoading] = useState(false);
 
-  // Test message form
-  const [testPhone, setTestPhone] = useState("");
-  const [testText, setTestText] = useState(
+  // Inbox state
+  const [chats, setChats] = useState<WhatsAppInboxChat[]>([]);
+  const [selectedChatJid, setSelectedChatJid] = useState<string>("");
+  const [replyText, setReplyText] = useState("");
+  const [showNewChat, setShowNewChat] = useState(false);
+  const [newChatPhone, setNewChatPhone] = useState("");
+  const [newChatText, setNewChatText] = useState(
     "Hello from EnquiryFlow! Your order enquiry update is ready."
   );
   const [sendFeedback, setSendFeedback] = useState<string>("");
@@ -74,6 +101,23 @@ export const WhatsAppConnectCard: React.FC = () => {
     }
   }, []);
 
+  const fetchInbox = useCallback(async () => {
+    try {
+      const res = await fetch("/api/whatsapp/inbox");
+      const json = await res.json();
+      if (json.success && json.data?.chats) {
+        const list: WhatsAppInboxChat[] = json.data.chats;
+        setChats(list);
+        setSelectedChatJid((prev) => {
+          if (prev && list.some((c) => c.chatJid === prev)) return prev;
+          return list[0]?.chatJid || "";
+        });
+      }
+    } catch {
+      // ignore transient polling errors
+    }
+  }, []);
+
   const fetchStatus = useCallback(async () => {
     try {
       const res = await fetch("/api/whatsapp");
@@ -81,22 +125,30 @@ export const WhatsAppConnectCard: React.FC = () => {
       if (json.success && json.data) {
         setWaState(json.data);
         await renderQr(json.data.qr);
+        if (json.data.status === "CONNECTED") {
+          await fetchInbox();
+        }
       }
     } catch {
       // ignore transient error
     }
-  }, [renderQr]);
+  }, [renderQr, fetchInbox]);
 
   useEffect(() => {
     fetchStatus();
   }, [fetchStatus]);
 
-  // Poll every 2.5s while connecting or waiting for QR scan
+  // Poll every 2.5s while connecting/QR ready, and every 3s for inbox while connected
   useEffect(() => {
-    if (waState.status !== "CONNECTING" && waState.status !== "QR_READY") return;
-    const interval = setInterval(fetchStatus, 2500);
-    return () => clearInterval(interval);
-  }, [waState.status, fetchStatus]);
+    if (waState.status === "CONNECTING" || waState.status === "QR_READY") {
+      const interval = setInterval(fetchStatus, 2500);
+      return () => clearInterval(interval);
+    }
+    if (waState.status === "CONNECTED") {
+      const interval = setInterval(fetchInbox, 3000);
+      return () => clearInterval(interval);
+    }
+  }, [waState.status, fetchStatus, fetchInbox]);
 
   const handleConnect = async () => {
     setIsActionLoading(true);
@@ -107,6 +159,9 @@ export const WhatsAppConnectCard: React.FC = () => {
       if (json.data) {
         setWaState(json.data);
         await renderQr(json.data.qr);
+        if (json.data.status === "CONNECTED") {
+          await fetchInbox();
+        }
       }
     } finally {
       setIsActionLoading(false);
@@ -123,13 +178,42 @@ export const WhatsAppConnectCard: React.FC = () => {
       if (json.data) {
         setWaState(json.data);
         setQrImage("");
+        setChats([]);
+        setSelectedChatJid("");
       }
     } finally {
       setIsActionLoading(false);
     }
   };
 
-  const handleSendTest = async (e: React.FormEvent) => {
+  const selectedChat = chats.find((c) => c.chatJid === selectedChatJid) || null;
+
+  const handleReplySubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!selectedChat || !replyText.trim()) return;
+    setIsSending(true);
+    setSendFeedback("");
+    try {
+      const res = await fetch("/api/whatsapp/send", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ phone: selectedChat.phone, text: replyText.trim() }),
+      });
+      const json = await res.json();
+      if (!json.success) {
+        setSendFeedback(`Error: ${json.error}`);
+      } else {
+        setReplyText("");
+        await fetchInbox();
+      }
+    } catch (err: any) {
+      setSendFeedback(`Error: ${err.message}`);
+    } finally {
+      setIsSending(false);
+    }
+  };
+
+  const handleNewChatSend = async (e: React.FormEvent) => {
     e.preventDefault();
     setIsSending(true);
     setSendFeedback("");
@@ -137,13 +221,16 @@ export const WhatsAppConnectCard: React.FC = () => {
       const res = await fetch("/api/whatsapp/send", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ phone: testPhone, text: testText }),
+        body: JSON.stringify({ phone: newChatPhone, text: newChatText }),
       });
       const json = await res.json();
       if (!json.success) {
         setSendFeedback(`Error: ${json.error}`);
       } else {
         setSendFeedback(`Sent to ${json.data.to}!`);
+        setShowNewChat(false);
+        setNewChatPhone("");
+        await fetchInbox();
       }
     } catch (err: any) {
       setSendFeedback(`Error: ${err.message}`);
@@ -162,10 +249,10 @@ export const WhatsAppConnectCard: React.FC = () => {
           </div>
           <div>
             <h3 className="text-sm font-bold tracking-tight">
-              WhatsApp Account Connection (Scan in WhatsApp App)
+              WhatsApp Account &amp; Message Inbox
             </h3>
             <p className="text-[11px] text-emerald-100">
-              Connect your business WhatsApp via Linked Devices QR to send customer updates
+              Connect your WhatsApp via QR code to view incoming messages and reply directly
             </p>
           </div>
         </div>
@@ -193,7 +280,7 @@ export const WhatsAppConnectCard: React.FC = () => {
       </div>
 
       {/* Body */}
-      <div className="p-6">
+      <div className="p-6 space-y-5">
         {waState.status === "SERVERLESS_UNSUPPORTED" ? (
           <div className="bg-amber-50 border border-amber-200 rounded-2xl p-4 flex items-start space-x-3 text-xs text-amber-900">
             <AlertTriangle className="w-5 h-5 text-amber-600 flex-shrink-0 mt-0.5" />
@@ -204,30 +291,51 @@ export const WhatsAppConnectCard: React.FC = () => {
                 QR sockets cannot stay open on Vercel. Run the app locally with{" "}
                 <code className="bg-amber-100 px-1.5 py-0.5 rounded font-mono">npm run dev</code> or{" "}
                 <code className="bg-amber-100 px-1.5 py-0.5 rounded font-mono">npm start</code> (or host
-                on Railway / Render / VPS) to scan and connect your WhatsApp account.
+                on Railway / Render / VPS) to scan and view your WhatsApp inbox.
               </p>
             </div>
           </div>
         ) : waState.status === "CONNECTED" ? (
-          <div className="grid grid-cols-1 lg:grid-cols-2 gap-6 items-start">
-            {/* Connected Account Card */}
-            <div className="bg-emerald-50/70 border border-emerald-200 rounded-2xl p-5 space-y-4">
-              <div className="flex items-start justify-between">
-                <div className="flex items-center space-x-3">
-                  <div className="w-12 h-12 rounded-2xl bg-[#25D366] text-white flex items-center justify-center shadow-sm">
-                    <CheckCircle2 className="w-7 h-7" />
-                  </div>
-                  <div>
-                    <h4 className="font-bold text-slate-900 text-base">
-                      {waState.pushName || "WhatsApp Connected"}
-                    </h4>
-                    <p className="text-xs font-mono text-emerald-800 flex items-center gap-1 mt-0.5">
-                      <Phone className="w-3 h-3" />
-                      <span>{waState.phoneNumber || "Linked"}</span>
-                    </p>
-                  </div>
+          <>
+            {/* Connected Account Bar */}
+            <div className="bg-emerald-50/70 border border-emerald-200 rounded-2xl p-4 flex flex-wrap items-center justify-between gap-3">
+              <div className="flex items-center space-x-3">
+                <div className="w-11 h-11 rounded-2xl bg-[#25D366] text-white flex items-center justify-center shadow-sm">
+                  <CheckCircle2 className="w-6 h-6" />
                 </div>
+                <div>
+                  <h4 className="font-bold text-slate-900 text-sm">
+                    {waState.pushName || "WhatsApp Connected"}
+                  </h4>
+                  <p className="text-xs font-mono text-emerald-800 flex items-center gap-1">
+                    <Phone className="w-3 h-3" />
+                    <span>{waState.phoneNumber || "Linked"}</span>
+                    {waState.connectedAt && (
+                      <span className="text-slate-500 font-sans ml-1">
+                        • Connected {new Date(waState.connectedAt).toLocaleTimeString()}
+                      </span>
+                    )}
+                  </p>
+                </div>
+              </div>
 
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => setShowNewChat((v) => !v)}
+                  className="inline-flex items-center space-x-1.5 px-3 py-1.5 rounded-xl bg-[#128c7e] hover:bg-[#0e7368] text-white text-xs font-semibold transition-colors"
+                >
+                  <Plus className="w-3.5 h-3.5" />
+                  <span>New Message</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={fetchInbox}
+                  className="inline-flex items-center space-x-1.5 px-3 py-1.5 rounded-xl bg-white hover:bg-slate-100 text-slate-700 border border-slate-200 text-xs font-semibold transition-colors"
+                >
+                  <RefreshCw className="w-3.5 h-3.5" />
+                  <span>Refresh</span>
+                </button>
                 <button
                   onClick={handleDisconnect}
                   disabled={isActionLoading}
@@ -237,52 +345,204 @@ export const WhatsAppConnectCard: React.FC = () => {
                   <span>Disconnect</span>
                 </button>
               </div>
-
-              {waState.connectedAt && (
-                <p className="text-[11px] text-slate-500">
-                  Connected since: {new Date(waState.connectedAt).toLocaleString()}
-                </p>
-              )}
             </div>
 
-            {/* Quick Test Message Sender */}
-            <form
-              onSubmit={handleSendTest}
-              className="bg-slate-50 border border-slate-200 rounded-2xl p-4 space-y-3"
-            >
-              <h5 className="text-xs font-bold uppercase tracking-wider text-slate-500">
-                Send WhatsApp Message
-              </h5>
-              <div className="space-y-2">
-                <input
-                  type="text"
-                  required
-                  value={testPhone}
-                  onChange={(e) => setTestPhone(e.target.value)}
-                  placeholder="Phone with country code (e.g. 919876543210)"
-                  className="w-full px-3 py-2 bg-white rounded-xl border border-slate-200 text-xs focus:outline-none focus:ring-2 focus:ring-[#128c7e]"
-                />
-                <textarea
-                  rows={2}
-                  required
-                  value={testText}
-                  onChange={(e) => setTestText(e.target.value)}
-                  className="w-full px-3 py-2 bg-white rounded-xl border border-slate-200 text-xs focus:outline-none focus:ring-2 focus:ring-[#128c7e]"
-                />
+            {/* Optional New Chat Composer */}
+            {showNewChat && (
+              <form
+                onSubmit={handleNewChatSend}
+                className="bg-slate-50 border border-slate-200 rounded-2xl p-4 space-y-3"
+              >
+                <div className="flex items-center justify-between">
+                  <h5 className="text-xs font-bold uppercase tracking-wider text-slate-500">
+                    Start New WhatsApp Message
+                  </h5>
+                  {sendFeedback && (
+                    <span className="text-xs font-medium text-emerald-700">{sendFeedback}</span>
+                  )}
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                  <input
+                    type="text"
+                    required
+                    value={newChatPhone}
+                    onChange={(e) => setNewChatPhone(e.target.value)}
+                    placeholder="Phone with country code (e.g. 919876543210)"
+                    className="px-3 py-2 bg-white rounded-xl border border-slate-200 text-xs focus:outline-none focus:ring-2 focus:ring-[#128c7e]"
+                  />
+                  <input
+                    type="text"
+                    required
+                    value={newChatText}
+                    onChange={(e) => setNewChatText(e.target.value)}
+                    placeholder="Type message..."
+                    className="sm:col-span-2 px-3 py-2 bg-white rounded-xl border border-slate-200 text-xs focus:outline-none focus:ring-2 focus:ring-[#128c7e]"
+                  />
+                </div>
+                <div className="flex justify-end gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setShowNewChat(false)}
+                    className="px-3 py-1.5 rounded-xl text-xs font-semibold text-slate-600 hover:bg-slate-200"
+                  >
+                    Cancel
+                  </button>
+                  <button
+                    type="submit"
+                    disabled={isSending}
+                    className="inline-flex items-center space-x-1.5 px-4 py-1.5 rounded-xl bg-[#128c7e] hover:bg-[#0e7368] text-white text-xs font-bold disabled:opacity-50"
+                  >
+                    <Send className="w-3.5 h-3.5" />
+                    <span>{isSending ? "Sending..." : "Send"}</span>
+                  </button>
+                </div>
+              </form>
+            )}
+
+            {/* 2-Pane WhatsApp Message Inbox */}
+            <div className="border border-slate-200 rounded-2xl overflow-hidden grid grid-cols-1 md:grid-cols-3 min-h-[380px] bg-slate-50">
+              {/* Left Pane: Chats List */}
+              <div className="bg-white border-b md:border-b-0 md:border-r border-slate-200 flex flex-col">
+                <div className="px-4 py-3 border-b border-slate-200 bg-slate-50 flex items-center justify-between">
+                  <div className="flex items-center space-x-2 text-xs font-bold text-slate-700">
+                    <Inbox className="w-4 h-4 text-[#128c7e]" />
+                    <span>WhatsApp Inbox ({chats.length})</span>
+                  </div>
+                  <span className="text-[10px] font-medium text-emerald-700 bg-emerald-50 px-2 py-0.5 rounded-full">
+                    Live
+                  </span>
+                </div>
+
+                <div className="flex-1 overflow-y-auto max-h-[340px] divide-y divide-slate-100">
+                  {chats.length === 0 ? (
+                    <div className="p-6 text-center text-xs text-slate-400 space-y-2">
+                      <MessageCircle className="w-8 h-8 mx-auto text-slate-300" />
+                      <p className="font-medium text-slate-500">No messages yet</p>
+                      <p>
+                        Incoming &amp; outgoing WhatsApp messages will appear here in real time.
+                      </p>
+                    </div>
+                  ) : (
+                    chats.map((chat) => {
+                      const isActive = chat.chatJid === selectedChat?.chatJid;
+                      return (
+                        <button
+                          key={chat.chatJid}
+                          type="button"
+                          onClick={() => setSelectedChatJid(chat.chatJid)}
+                          className={cn(
+                            "w-full text-left px-4 py-3 hover:bg-slate-50 transition-colors flex items-start space-x-3",
+                            isActive && "bg-[#e7f8f4]"
+                          )}
+                        >
+                          <div className="w-9 h-9 rounded-full bg-slate-100 text-slate-600 flex items-center justify-center flex-shrink-0">
+                            <User className="w-4 h-4" />
+                          </div>
+                          <div className="flex-1 min-w-0">
+                            <div className="flex items-center justify-between gap-1">
+                              <span className="font-bold text-xs text-slate-900 truncate">
+                                {chat.name}
+                              </span>
+                              <span className="text-[10px] text-slate-400 flex-shrink-0">
+                                {new Date(chat.lastTimestamp).toLocaleTimeString([], {
+                                  hour: "2-digit",
+                                  minute: "2-digit",
+                                })}
+                              </span>
+                            </div>
+                            <p className="text-[11px] text-slate-500 truncate mt-0.5">
+                              {chat.lastMessage}
+                            </p>
+                          </div>
+                        </button>
+                      );
+                    })
+                  )}
+                </div>
               </div>
-              <div className="flex items-center justify-between gap-2">
-                <span className="text-xs font-medium text-emerald-700">{sendFeedback}</span>
-                <button
-                  type="submit"
-                  disabled={isSending}
-                  className="inline-flex items-center space-x-1.5 px-4 py-2 rounded-xl bg-[#128c7e] hover:bg-[#0e7368] text-white text-xs font-bold transition-colors disabled:opacity-50"
-                >
-                  <Send className="w-3.5 h-3.5" />
-                  <span>{isSending ? "Sending..." : "Send Message"}</span>
-                </button>
+
+              {/* Right Pane: Active Chat Thread & Reply */}
+              <div className="md:col-span-2 flex flex-col bg-[#efeae2]">
+                {selectedChat ? (
+                  <>
+                    {/* Chat Header */}
+                    <div className="px-4 py-3 bg-white border-b border-slate-200 flex items-center justify-between">
+                      <div>
+                        <h5 className="text-xs font-bold text-slate-900">{selectedChat.name}</h5>
+                        <p className="text-[11px] font-mono text-slate-500">{selectedChat.phone}</p>
+                      </div>
+                      <span className="text-[11px] text-slate-400">
+                        {selectedChat.messageCount} message{selectedChat.messageCount > 1 ? "s" : ""}
+                      </span>
+                    </div>
+
+                    {/* Messages Scroll */}
+                    <div className="flex-1 overflow-y-auto max-h-[280px] p-4 space-y-2.5">
+                      {selectedChat.messages.map((m) => (
+                        <div
+                          key={m.id}
+                          className={cn("flex", m.fromMe ? "justify-end" : "justify-start")}
+                        >
+                          <div
+                            className={cn(
+                              "max-w-[80%] rounded-2xl px-3.5 py-2 shadow-2xs text-xs",
+                              m.fromMe
+                                ? "bg-[#d9fdd3] text-slate-900 rounded-tr-xs"
+                                : "bg-white text-slate-900 rounded-tl-xs"
+                            )}
+                          >
+                            {!m.fromMe && (
+                              <span className="block text-[10px] font-bold text-[#008069] mb-0.5">
+                                {m.senderName}
+                              </span>
+                            )}
+                            <p className="whitespace-pre-wrap break-words">{m.text}</p>
+                            <span className="block text-[10px] text-slate-400 text-right mt-1">
+                              {new Date(m.timestamp).toLocaleTimeString([], {
+                                hour: "2-digit",
+                                minute: "2-digit",
+                              })}
+                            </span>
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+
+                    {/* Reply Input */}
+                    <form
+                      onSubmit={handleReplySubmit}
+                      className="p-3 bg-slate-100 border-t border-slate-200 flex items-center gap-2"
+                    >
+                      <input
+                        type="text"
+                        value={replyText}
+                        onChange={(e) => setReplyText(e.target.value)}
+                        placeholder={`Reply to ${selectedChat.name}...`}
+                        className="flex-1 px-3.5 py-2 bg-white rounded-xl border border-slate-200 text-xs focus:outline-none focus:ring-2 focus:ring-[#128c7e]"
+                      />
+                      <button
+                        type="submit"
+                        disabled={isSending || !replyText.trim()}
+                        className="inline-flex items-center space-x-1.5 px-4 py-2 rounded-xl bg-[#128c7e] hover:bg-[#0e7368] text-white text-xs font-bold transition-colors disabled:opacity-50"
+                      >
+                        <Send className="w-3.5 h-3.5" />
+                        <span>Send</span>
+                      </button>
+                    </form>
+                  </>
+                ) : (
+                  <div className="flex-1 flex flex-col items-center justify-center p-8 text-center text-slate-500 space-y-2">
+                    <Inbox className="w-10 h-10 text-slate-400" />
+                    <p className="text-xs font-semibold">Select a chat to view messages</p>
+                    <p className="text-[11px] text-slate-400 max-w-xs">
+                      Or click <strong>New Message</strong> above to send a WhatsApp update to any
+                      customer.
+                    </p>
+                  </div>
+                )}
               </div>
-            </form>
-          </div>
+            </div>
+          </>
         ) : (
           <div className="flex flex-col lg:flex-row items-center justify-between gap-6">
             {/* Instructions */}

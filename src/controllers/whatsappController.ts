@@ -25,6 +25,16 @@ export const WhatsAppController = {
     };
   },
 
+  async getInbox() {
+    return {
+      success: true,
+      data: {
+        status: WhatsAppModel.getStatus().status,
+        chats: WhatsAppModel.getInbox(),
+      },
+    };
+  },
+
   async sendMessage(body: { phone?: string; text?: string }) {
     if (!body.phone?.trim()) {
       return { success: false, error: "Phone number is required", status: 400 };
