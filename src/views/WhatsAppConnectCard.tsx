@@ -852,7 +852,7 @@ export const WhatsAppConnectCard: React.FC<WhatsAppConnectCardProps> = ({
                                   })}
                                 </span>
                               </div>
-                              {chat.name !== chat.phone && (
+                              {!chat.isSavedContact && chat.name !== chat.phone && (
                                 <span className="block text-[10px] font-mono text-slate-400 truncate">
                                   {chat.phone}
                                 </span>
@@ -906,9 +906,11 @@ export const WhatsAppConnectCard: React.FC<WhatsAppConnectCardProps> = ({
                                 </span>
                               )}
                             </div>
-                            <span className="block text-[11px] font-mono text-slate-500 truncate mt-0.5">
-                              {contact.phone}
-                            </span>
+                            {!contact.isSavedContact && (
+                              <span className="block text-[11px] font-mono text-slate-500 truncate mt-0.5">
+                                {contact.phone}
+                              </span>
+                            )}
                           </div>
                         </button>
                       );

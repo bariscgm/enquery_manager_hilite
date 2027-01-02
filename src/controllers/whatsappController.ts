@@ -1,4 +1,30 @@
+import supabase from "@/lib/supabaseDb";
 import { WhatsAppModel } from "@/models/whatsappModel";
+
+function normalizeLast10(phone?: string | null): string {
+  const digits = (phone || "").replace(/[^0-9]/g, "");
+  return digits.length >= 8 ? digits.slice(-10) : digits;
+}
+
+async function getEnquiryNameMap(): Promise<Map<string, string>> {
+  const map = new Map<string, string>();
+  try {
+    const { data } = await supabase
+      .from("Enquiry")
+      .select("customerName, customerPhone")
+      .order("createdAt", { ascending: false });
+
+    for (const row of data || []) {
+      const key = normalizeLast10(row.customerPhone);
+      if (key && row.customerName && !map.has(key)) {
+        map.set(key, row.customerName);
+      }
+    }
+  } catch {
+    // non-fatal fallback if DB unreachable
+  }
+  return map;
+}
 
 export const WhatsAppController = {
   async getStatus() {
@@ -34,21 +60,53 @@ export const WhatsAppController = {
   },
 
   async getInbox() {
-    const chats = await WhatsAppModel.getInbox();
+    const [chats, enquiryNames] = await Promise.all([
+      WhatsAppModel.getInbox(),
+      getEnquiryNameMap(),
+    ]);
+
+    const enriched = chats.map((c) => {
+      if (c.isSavedContact && c.savedName) return c;
+      const savedLeadName = enquiryNames.get(normalizeLast10(c.phone));
+      if (!savedLeadName) return c;
+      return {
+        ...c,
+        name: savedLeadName,
+        savedName: savedLeadName,
+        isSavedContact: true,
+      };
+    });
+
     return {
       success: true,
       data: {
         status: WhatsAppModel.getStatus().status,
-        chats,
+        chats: enriched,
       },
     };
   },
 
   async getContacts(query?: string) {
-    const contacts = await WhatsAppModel.getContacts(query);
+    const [contacts, enquiryNames] = await Promise.all([
+      WhatsAppModel.getContacts(query),
+      getEnquiryNameMap(),
+    ]);
+
+    const enriched = contacts.map((c) => {
+      if (c.isSavedContact && c.savedName) return c;
+      const savedLeadName = enquiryNames.get(normalizeLast10(c.phone));
+      if (!savedLeadName) return c;
+      return {
+        ...c,
+        name: savedLeadName,
+        savedName: savedLeadName,
+        isSavedContact: true,
+      };
+    });
+
     return {
       success: true,
-      data: contacts,
+      data: enriched,
     };
   },
 
