@@ -8,6 +8,7 @@ import { KanbanBoardView } from "@/views/KanbanBoardView";
 import { EnquiryTableView } from "@/views/EnquiryTableView";
 import { CategoryManagerView } from "@/views/CategoryManagerView";
 import { LinkedDevicesView } from "@/views/LinkedDevicesView";
+import { WhatsAppLeadPrefill } from "@/views/WhatsAppConnectCard";
 import { EnquiryFormModal } from "@/views/EnquiryFormModal";
 import { EnquiryDetailModal } from "@/views/EnquiryDetailModal";
 import {
@@ -34,6 +35,7 @@ export default function DashboardPage() {
   const [isFormModalOpen, setIsFormModalOpen] = useState(false);
   const [selectedEnquiryForDetail, setSelectedEnquiryForDetail] = useState<EnquiryDTO | null>(null);
   const [editingEnquiry, setEditingEnquiry] = useState<EnquiryDTO | null>(null);
+  const [leadPrefill, setLeadPrefill] = useState<WhatsAppLeadPrefill | null>(null);
 
   // Load all data
   const fetchData = useCallback(async () => {
@@ -103,6 +105,7 @@ export default function DashboardPage() {
       }
 
       setEditingEnquiry(null);
+      setLeadPrefill(null);
       await fetchData();
     } catch (err: any) {
       alert(`Error: ${err.message}`);
@@ -308,6 +311,11 @@ export default function DashboardPage() {
                 onToggleRemember={handleToggleRemember}
                 onRevokeDevice={handleRevokeDevice}
                 onRefreshDevices={fetchData}
+                onSaveToLead={(lead) => {
+                  setEditingEnquiry(null);
+                  setLeadPrefill(lead);
+                  setIsFormModalOpen(true);
+                }}
               />
             )}
           </>
@@ -320,10 +328,12 @@ export default function DashboardPage() {
         onClose={() => {
           setIsFormModalOpen(false);
           setEditingEnquiry(null);
+          setLeadPrefill(null);
         }}
         onSubmit={handleSaveEnquiry}
         categories={categories}
         initialData={editingEnquiry}
+        prefillData={leadPrefill}
       />
 
       {/* Enquiry Detail & History Timeline Modal */}

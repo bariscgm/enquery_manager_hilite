@@ -18,13 +18,14 @@ import {
 import { LinkedDeviceDTO } from "@/models/types";
 import { cn } from "@/lib/utils";
 import { WhatsAppQrLinkCard } from "@/views/WhatsAppQrLinkCard";
-import { WhatsAppConnectCard } from "@/views/WhatsAppConnectCard";
+import { WhatsAppConnectCard, WhatsAppLeadPrefill } from "@/views/WhatsAppConnectCard";
 
 interface LinkedDevicesViewProps {
   devices: LinkedDeviceDTO[];
   onToggleRemember: (token: string, isRemembered: boolean) => Promise<void>;
   onRevokeDevice: (id: string) => Promise<void>;
   onRefreshDevices: () => Promise<void>;
+  onSaveToLead?: (lead: WhatsAppLeadPrefill) => void;
 }
 
 export const LinkedDevicesView: React.FC<LinkedDevicesViewProps> = ({
@@ -32,6 +33,7 @@ export const LinkedDevicesView: React.FC<LinkedDevicesViewProps> = ({
   onToggleRemember,
   onRevokeDevice,
   onRefreshDevices,
+  onSaveToLead,
 }) => {
   const [notificationStatus, setNotificationStatus] = useState<string>("");
   const [isSyncing, setIsSyncing] = useState(false);
@@ -130,7 +132,7 @@ export const LinkedDevicesView: React.FC<LinkedDevicesViewProps> = ({
       </div>
 
       {/* Real WhatsApp Account QR Connection */}
-      <WhatsAppConnectCard />
+      <WhatsAppConnectCard onSaveToLead={onSaveToLead} />
 
       {/* WhatsApp Web Style QR Pairing Panel */}
       {showQrScanner && (

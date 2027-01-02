@@ -24,11 +24,23 @@ export interface WhatsAppChatMessage {
 export interface WhatsAppInboxChat {
   chatJid: string;
   name: string;
+  savedName: string | null;
+  pushName: string | null;
+  isSavedContact: boolean;
+  profilePicUrl: string | null;
   phone: string;
   lastMessage: string;
   lastTimestamp: number;
   messageCount: number;
   messages: WhatsAppChatMessage[];
+}
+
+interface WhatsAppContactCache {
+  name?: string;
+  notify?: string;
+  verifiedName?: string;
+  profilePicUrl?: string | null;
+  picFetchedAt?: number;
 }
 
 interface WhatsAppGlobalState {
@@ -41,6 +53,7 @@ interface WhatsAppGlobalState {
   connectedAt: string | null;
   isInitializing: boolean;
   messages: WhatsAppChatMessage[];
+  contacts: Record<string, WhatsAppContactCache>;
 }
 
 const globalForWa = globalThis as unknown as {
@@ -59,12 +72,31 @@ function getState(): WhatsAppGlobalState {
       connectedAt: null,
       isInitializing: false,
       messages: [],
+      contacts: {},
     };
   }
   if (!globalForWa.__whatsappState.messages) {
     globalForWa.__whatsappState.messages = [];
   }
+  if (!globalForWa.__whatsappState.contacts) {
+    globalForWa.__whatsappState.contacts = {};
+  }
   return globalForWa.__whatsappState;
+}
+
+function recordContacts(rawContacts: any[]) {
+  const s = getState();
+  for (const c of rawContacts || []) {
+    const jid: string | undefined = c?.id;
+    if (!jid) continue;
+    const prev = s.contacts[jid] || {};
+    s.contacts[jid] = {
+      ...prev,
+      ...(c.name ? { name: c.name } : {}),
+      ...(c.notify ? { notify: c.notify } : {}),
+      ...(c.verifiedName ? { verifiedName: c.verifiedName } : {}),
+    };
+  }
 }
 
 function extractMessageText(message: any): string {
@@ -216,17 +248,31 @@ export const WhatsAppModel = {
 
       sock.ev.on("creds.update", saveCreds);
 
+      sock.ev.on("contacts.upsert", (contacts: any[]) => {
+        recordContacts(contacts);
+      });
+
+      sock.ev.on("contacts.update", (updates: any[]) => {
+        recordContacts(updates);
+      });
+
       sock.ev.on("messages.upsert", (payload: { messages?: any[] }) => {
         if (payload?.messages?.length) {
           recordMessages(payload.messages);
         }
       });
 
-      sock.ev.on("messaging-history.set", (payload: { messages?: any[] }) => {
-        if (payload?.messages?.length) {
-          recordMessages(payload.messages.slice(-100));
+      sock.ev.on(
+        "messaging-history.set",
+        (payload: { messages?: any[]; contacts?: any[] }) => {
+          if (payload?.contacts?.length) {
+            recordContacts(payload.contacts);
+          }
+          if (payload?.messages?.length) {
+            recordMessages(payload.messages.slice(-100));
+          }
         }
-      });
+      );
 
       await new Promise<void>((resolve) => {
         let resolved = false;
@@ -331,20 +377,33 @@ export const WhatsAppModel = {
     s.lastError = null;
     s.isInitializing = false;
     s.messages = [];
+    s.contacts = {};
 
     return this.getStatus();
   },
 
-  getInbox(): WhatsAppInboxChat[] {
+  async getInbox(): Promise<WhatsAppInboxChat[]> {
     const s = getState();
     const byChat = new Map<string, WhatsAppInboxChat>();
 
     for (const msg of s.messages) {
+      const contact = s.contacts[msg.chatJid];
+      const savedName = contact?.name || null;
+      const pushName =
+        contact?.verifiedName ||
+        contact?.notify ||
+        (!msg.fromMe && msg.senderName !== msg.phone ? msg.senderName : null);
+      const displayName = savedName || pushName || msg.phone;
+
       const existing = byChat.get(msg.chatJid);
       if (!existing) {
         byChat.set(msg.chatJid, {
           chatJid: msg.chatJid,
-          name: msg.fromMe ? msg.phone : msg.senderName,
+          name: displayName,
+          savedName,
+          pushName,
+          isSavedContact: Boolean(savedName),
+          profilePicUrl: contact?.profilePicUrl ?? null,
           phone: msg.phone,
           lastMessage: msg.text,
           lastTimestamp: msg.timestamp,
@@ -354,8 +413,9 @@ export const WhatsAppModel = {
       } else {
         existing.messages.push(msg);
         existing.messageCount++;
-        if (!msg.fromMe && msg.senderName && msg.senderName !== msg.phone) {
-          existing.name = msg.senderName;
+        if (!savedName && !msg.fromMe && msg.senderName && msg.senderName !== msg.phone) {
+          existing.pushName = existing.pushName || msg.senderName;
+          existing.name = existing.savedName || existing.pushName || existing.phone;
         }
         if (msg.timestamp >= existing.lastTimestamp) {
           existing.lastTimestamp = msg.timestamp;
@@ -369,6 +429,37 @@ export const WhatsAppModel = {
       chat.messages.sort((a, b) => a.timestamp - b.timestamp);
     }
     chats.sort((a, b) => b.lastTimestamp - a.lastTimestamp);
+
+    // Lazy-fetch & cache profile pictures (TTL: 10 minutes) for top chats
+    if (s.status === "CONNECTED" && s.sock) {
+      const now = Date.now();
+      const PIC_TTL = 10 * 60 * 1000;
+      const toFetch = chats.slice(0, 15).filter((c) => {
+        const cached = s.contacts[c.chatJid];
+        return !cached?.picFetchedAt || now - cached.picFetchedAt > PIC_TTL;
+      });
+
+      await Promise.all(
+        toFetch.map(async (chat) => {
+          try {
+            const url = await s.sock.profilePictureUrl(chat.chatJid, "image");
+            s.contacts[chat.chatJid] = {
+              ...(s.contacts[chat.chatJid] || {}),
+              profilePicUrl: url || null,
+              picFetchedAt: now,
+            };
+            chat.profilePicUrl = url || null;
+          } catch {
+            s.contacts[chat.chatJid] = {
+              ...(s.contacts[chat.chatJid] || {}),
+              profilePicUrl: null,
+              picFetchedAt: now,
+            };
+          }
+        })
+      );
+    }
+
     return chats;
   },
 

@@ -31,6 +31,13 @@ interface EnquiryFormModalProps {
   onSubmit: (data: CreateEnquiryInput) => Promise<void>;
   categories: CategoryDTO[];
   initialData?: EnquiryDTO | null;
+  prefillData?: {
+    customerName?: string;
+    customerPhone?: string;
+    productSummary?: string;
+    notes?: string;
+    source?: string;
+  } | null;
 }
 
 export const EnquiryFormModal: React.FC<EnquiryFormModalProps> = ({
@@ -39,6 +46,7 @@ export const EnquiryFormModal: React.FC<EnquiryFormModalProps> = ({
   onSubmit,
   categories,
   initialData,
+  prefillData,
 }) => {
   const [customerName, setCustomerName] = useState("");
   const [customerPhone, setCustomerPhone] = useState("");
@@ -93,22 +101,22 @@ export const EnquiryFormModal: React.FC<EnquiryFormModalProps> = ({
       const defaultDate = new Date();
       defaultDate.setDate(defaultDate.getDate() + 3);
       setDeliveryDate(defaultDate.toISOString().split("T")[0]);
-      setCustomerName("");
-      setCustomerPhone("");
+      setCustomerName(prefillData?.customerName || "");
+      setCustomerPhone(prefillData?.customerPhone || "");
       setCustomerEmail("");
       setCompanyName("");
       setCustomerAddress("");
       setDeliveryAddress("");
-      setProductSummary("");
+      setProductSummary(prefillData?.productSummary || "");
       setStatus("ATTEMPT");
       setPriority("MEDIUM");
       setCategoryId(categories[0]?.id || "");
-      setSource("WhatsApp");
+      setSource(prefillData?.source || "WhatsApp");
       setAdvancePaid(0);
-      setNotes("");
+      setNotes(prefillData?.notes || "");
       setItems([{ itemName: "", description: "", quantity: 1, unitPrice: 0 }]);
     }
-  }, [initialData, categories, isOpen]);
+  }, [initialData, prefillData, categories, isOpen]);
 
   if (!isOpen) return null;
 

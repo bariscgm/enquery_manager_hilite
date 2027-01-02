@@ -14,6 +14,8 @@ import {
   Inbox,
   Plus,
   User,
+  UserPlus,
+  X,
 } from "lucide-react";
 import { cn } from "@/lib/utils";
 
@@ -48,6 +50,10 @@ interface WhatsAppMessageItem {
 interface WhatsAppInboxChat {
   chatJid: string;
   name: string;
+  savedName: string | null;
+  pushName: string | null;
+  isSavedContact: boolean;
+  profilePicUrl: string | null;
   phone: string;
   lastMessage: string;
   lastTimestamp: number;
@@ -55,7 +61,71 @@ interface WhatsAppInboxChat {
   messages: WhatsAppMessageItem[];
 }
 
-export const WhatsAppConnectCard: React.FC = () => {
+export interface WhatsAppLeadPrefill {
+  customerName: string;
+  customerPhone: string;
+  productSummary: string;
+  notes: string;
+  source: string;
+}
+
+interface WhatsAppConnectCardProps {
+  onSaveToLead?: (lead: WhatsAppLeadPrefill) => void;
+}
+
+function ContactAvatar({
+  profilePicUrl,
+  name,
+  size = "md",
+}: {
+  profilePicUrl: string | null;
+  name: string;
+  size?: "sm" | "md" | "lg";
+}) {
+  const sizeClass =
+    size === "lg"
+      ? "w-16 h-16 text-lg"
+      : size === "sm"
+        ? "w-8 h-8 text-xs"
+        : "w-10 h-10 text-sm";
+
+  if (profilePicUrl) {
+    return (
+      /* eslint-disable-next-line @next/next/no-img-element */
+      <img
+        src={profilePicUrl}
+        alt={name}
+        className={cn(
+          sizeClass,
+          "rounded-full object-cover border border-slate-200 flex-shrink-0 bg-slate-100"
+        )}
+      />
+    );
+  }
+
+  const initials = name
+    .replace(/[^a-zA-Z0-9 ]/g, "")
+    .trim()
+    .split(/\s+/)
+    .slice(0, 2)
+    .map((p) => p[0]?.toUpperCase() || "")
+    .join("");
+
+  return (
+    <div
+      className={cn(
+        sizeClass,
+        "rounded-full bg-[#e7f8f4] text-[#008069] border border-[#b2e8dc] font-bold flex items-center justify-center flex-shrink-0"
+      )}
+    >
+      {initials || <User className="w-4 h-4" />}
+    </div>
+  );
+}
+
+export const WhatsAppConnectCard: React.FC<WhatsAppConnectCardProps> = ({
+  onSaveToLead,
+}) => {
   const [waState, setWaState] = useState<WhatsAppStateDTO>({
     status: "DISCONNECTED",
     qr: null,
@@ -71,6 +141,7 @@ export const WhatsAppConnectCard: React.FC = () => {
   // Inbox state
   const [chats, setChats] = useState<WhatsAppInboxChat[]>([]);
   const [selectedChatJid, setSelectedChatJid] = useState<string>("");
+  const [showProfilePanel, setShowProfilePanel] = useState(false);
   const [replyText, setReplyText] = useState("");
   const [showNewChat, setShowNewChat] = useState(false);
   const [newChatPhone, setNewChatPhone] = useState("");
@@ -138,7 +209,6 @@ export const WhatsAppConnectCard: React.FC = () => {
     fetchStatus();
   }, [fetchStatus]);
 
-  // Poll every 2.5s while connecting/QR ready, and every 3s for inbox while connected
   useEffect(() => {
     if (waState.status === "CONNECTING" || waState.status === "QR_READY") {
       const interval = setInterval(fetchStatus, 2500);
@@ -180,6 +250,7 @@ export const WhatsAppConnectCard: React.FC = () => {
         setQrImage("");
         setChats([]);
         setSelectedChatJid("");
+        setShowProfilePanel(false);
       }
     } finally {
       setIsActionLoading(false);
@@ -187,6 +258,27 @@ export const WhatsAppConnectCard: React.FC = () => {
   };
 
   const selectedChat = chats.find((c) => c.chatJid === selectedChatJid) || null;
+
+  const handleSaveChatToLead = (chat: WhatsAppInboxChat) => {
+    if (!onSaveToLead) return;
+
+    const latestIncoming = [...chat.messages]
+      .reverse()
+      .find((m) => !m.fromMe);
+
+    const recentContext = chat.messages
+      .slice(-5)
+      .map((m) => `${m.fromMe ? "Admin" : chat.name}: ${m.text}`)
+      .join("\n");
+
+    onSaveToLead({
+      customerName: chat.savedName || chat.pushName || chat.name,
+      customerPhone: chat.phone,
+      productSummary: latestIncoming?.text || chat.lastMessage || "WhatsApp enquiry",
+      notes: `Imported from WhatsApp chat (${chat.phone}):\n${recentContext}`,
+      source: "WhatsApp",
+    });
+  };
 
   const handleReplySubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -252,7 +344,7 @@ export const WhatsAppConnectCard: React.FC = () => {
               WhatsApp Account &amp; Message Inbox
             </h3>
             <p className="text-[11px] text-emerald-100">
-              Connect your WhatsApp via QR code to view incoming messages and reply directly
+              View saved contact profiles, live chats, and save contacts directly as Leads
             </p>
           </div>
         </div>
@@ -400,8 +492,8 @@ export const WhatsAppConnectCard: React.FC = () => {
             )}
 
             {/* 2-Pane WhatsApp Message Inbox */}
-            <div className="border border-slate-200 rounded-2xl overflow-hidden grid grid-cols-1 md:grid-cols-3 min-h-[380px] bg-slate-50">
-              {/* Left Pane: Chats List */}
+            <div className="border border-slate-200 rounded-2xl overflow-hidden grid grid-cols-1 md:grid-cols-3 min-h-[420px] bg-slate-50">
+              {/* Left Pane: Chats List with Saved Name & Profile Pic */}
               <div className="bg-white border-b md:border-b-0 md:border-r border-slate-200 flex flex-col">
                 <div className="px-4 py-3 border-b border-slate-200 bg-slate-50 flex items-center justify-between">
                   <div className="flex items-center space-x-2 text-xs font-bold text-slate-700">
@@ -413,7 +505,7 @@ export const WhatsAppConnectCard: React.FC = () => {
                   </span>
                 </div>
 
-                <div className="flex-1 overflow-y-auto max-h-[340px] divide-y divide-slate-100">
+                <div className="flex-1 overflow-y-auto max-h-[380px] divide-y divide-slate-100">
                   {chats.length === 0 ? (
                     <div className="p-6 text-center text-xs text-slate-400 space-y-2">
                       <MessageCircle className="w-8 h-8 mx-auto text-slate-300" />
@@ -429,20 +521,31 @@ export const WhatsAppConnectCard: React.FC = () => {
                         <button
                           key={chat.chatJid}
                           type="button"
-                          onClick={() => setSelectedChatJid(chat.chatJid)}
+                          onClick={() => {
+                            setSelectedChatJid(chat.chatJid);
+                          }}
                           className={cn(
                             "w-full text-left px-4 py-3 hover:bg-slate-50 transition-colors flex items-start space-x-3",
                             isActive && "bg-[#e7f8f4]"
                           )}
                         >
-                          <div className="w-9 h-9 rounded-full bg-slate-100 text-slate-600 flex items-center justify-center flex-shrink-0">
-                            <User className="w-4 h-4" />
-                          </div>
+                          <ContactAvatar
+                            profilePicUrl={chat.profilePicUrl}
+                            name={chat.name}
+                            size="md"
+                          />
                           <div className="flex-1 min-w-0">
                             <div className="flex items-center justify-between gap-1">
-                              <span className="font-bold text-xs text-slate-900 truncate">
-                                {chat.name}
-                              </span>
+                              <div className="flex items-center gap-1.5 min-w-0">
+                                <span className="font-bold text-xs text-slate-900 truncate">
+                                  {chat.name}
+                                </span>
+                                {chat.isSavedContact && (
+                                  <span className="text-[9px] font-semibold px-1.5 py-0.2 rounded bg-emerald-100 text-emerald-800 flex-shrink-0">
+                                    Saved
+                                  </span>
+                                )}
+                              </div>
                               <span className="text-[10px] text-slate-400 flex-shrink-0">
                                 {new Date(chat.lastTimestamp).toLocaleTimeString([], {
                                   hour: "2-digit",
@@ -450,6 +553,11 @@ export const WhatsAppConnectCard: React.FC = () => {
                                 })}
                               </span>
                             </div>
+                            {chat.name !== chat.phone && (
+                              <span className="block text-[10px] font-mono text-slate-400 truncate">
+                                {chat.phone}
+                              </span>
+                            )}
                             <p className="text-[11px] text-slate-500 truncate mt-0.5">
                               {chat.lastMessage}
                             </p>
@@ -461,23 +569,137 @@ export const WhatsAppConnectCard: React.FC = () => {
                 </div>
               </div>
 
-              {/* Right Pane: Active Chat Thread & Reply */}
-              <div className="md:col-span-2 flex flex-col bg-[#efeae2]">
+              {/* Right Pane: Active Chat Thread, Profile Drawer & Reply */}
+              <div className="md:col-span-2 flex flex-col bg-[#efeae2] relative">
                 {selectedChat ? (
                   <>
-                    {/* Chat Header */}
-                    <div className="px-4 py-3 bg-white border-b border-slate-200 flex items-center justify-between">
-                      <div>
-                        <h5 className="text-xs font-bold text-slate-900">{selectedChat.name}</h5>
-                        <p className="text-[11px] font-mono text-slate-500">{selectedChat.phone}</p>
+                    {/* Chat Header (Click avatar/name to open Profile) */}
+                    <div className="px-4 py-2.5 bg-white border-b border-slate-200 flex items-center justify-between gap-2">
+                      <button
+                        type="button"
+                        onClick={() => setShowProfilePanel((v) => !v)}
+                        className="flex items-center space-x-3 text-left hover:bg-slate-50 rounded-xl px-2 py-1 -ml-2 transition-colors min-w-0"
+                        title="View contact profile"
+                      >
+                        <ContactAvatar
+                          profilePicUrl={selectedChat.profilePicUrl}
+                          name={selectedChat.name}
+                          size="sm"
+                        />
+                        <div className="min-w-0">
+                          <div className="flex items-center gap-1.5">
+                            <h5 className="text-xs font-bold text-slate-900 truncate">
+                              {selectedChat.name}
+                            </h5>
+                            {selectedChat.isSavedContact && (
+                              <span className="text-[9px] font-semibold px-1.5 py-0.2 rounded bg-emerald-100 text-emerald-800">
+                                Saved Contact
+                              </span>
+                            )}
+                          </div>
+                          <p className="text-[11px] font-mono text-slate-500 truncate">
+                            {selectedChat.phone} • Click for profile
+                          </p>
+                        </div>
+                      </button>
+
+                      <div className="flex items-center gap-1.5 flex-shrink-0">
+                        <button
+                          type="button"
+                          onClick={() => setShowProfilePanel((v) => !v)}
+                          className={cn(
+                            "inline-flex items-center space-x-1 px-2.5 py-1.5 rounded-xl text-[11px] font-semibold border transition-colors",
+                            showProfilePanel
+                              ? "bg-slate-900 text-white border-slate-900"
+                              : "bg-slate-50 hover:bg-slate-100 text-slate-700 border-slate-200"
+                          )}
+                        >
+                          <User className="w-3.5 h-3.5" />
+                          <span>Profile</span>
+                        </button>
+
+                        {onSaveToLead && (
+                          <button
+                            type="button"
+                            onClick={() => handleSaveChatToLead(selectedChat)}
+                            className="inline-flex items-center space-x-1 px-3 py-1.5 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-[11px] font-bold shadow-xs transition-colors"
+                          >
+                            <UserPlus className="w-3.5 h-3.5" />
+                            <span>Save to Lead</span>
+                          </button>
+                        )}
                       </div>
-                      <span className="text-[11px] text-slate-400">
-                        {selectedChat.messageCount} message{selectedChat.messageCount > 1 ? "s" : ""}
-                      </span>
                     </div>
 
+                    {/* Contact Profile Card (when toggled open) */}
+                    {showProfilePanel && (
+                      <div className="bg-white border-b border-slate-200 p-4 flex flex-col sm:flex-row items-center sm:items-start justify-between gap-4 shadow-sm">
+                        <div className="flex items-center space-x-4">
+                          <ContactAvatar
+                            profilePicUrl={selectedChat.profilePicUrl}
+                            name={selectedChat.name}
+                            size="lg"
+                          />
+                          <div className="space-y-1">
+                            <div className="flex items-center gap-2">
+                              <h4 className="font-bold text-sm text-slate-900">
+                                {selectedChat.name}
+                              </h4>
+                              {selectedChat.isSavedContact ? (
+                                <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-800">
+                                  Saved in Contacts
+                                </span>
+                              ) : (
+                                <span className="text-[10px] font-semibold px-2 py-0.5 rounded-full bg-slate-100 text-slate-600">
+                                  Unsaved Number
+                                </span>
+                              )}
+                            </div>
+                            <p className="text-xs font-mono text-slate-600">
+                              {selectedChat.phone}
+                            </p>
+                            {selectedChat.pushName &&
+                              selectedChat.savedName &&
+                              selectedChat.pushName !== selectedChat.savedName && (
+                                <p className="text-[11px] text-slate-500">
+                                  WhatsApp Profile Name:{" "}
+                                  <span className="font-medium text-slate-700">
+                                    {selectedChat.pushName}
+                                  </span>
+                                </p>
+                              )}
+                            <p className="text-[11px] text-slate-400">
+                              {selectedChat.messageCount} message
+                              {selectedChat.messageCount > 1 ? "s" : ""} in current session
+                            </p>
+                          </div>
+                        </div>
+
+                        <div className="flex items-center gap-2">
+                          {onSaveToLead && (
+                            <button
+                              type="button"
+                              onClick={() => handleSaveChatToLead(selectedChat)}
+                              className="inline-flex items-center space-x-1.5 px-4 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-bold shadow-sm transition-colors"
+                            >
+                              <UserPlus className="w-4 h-4" />
+                              <span>Save to Lead Sector</span>
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            onClick={() => setShowProfilePanel(false)}
+                            className="p-1.5 rounded-xl text-slate-400 hover:text-slate-600 hover:bg-slate-100"
+                            title="Close profile"
+                          >
+                            <X className="w-4 h-4" />
+                          </button>
+                        </div>
+                      </div>
+                    )}
+
                     {/* Messages Scroll */}
-                    <div className="flex-1 overflow-y-auto max-h-[280px] p-4 space-y-2.5">
+                    <div className="flex-1 overflow-y-auto max-h-[290px] p-4 space-y-2.5">
                       {selectedChat.messages.map((m) => (
                         <div
                           key={m.id}
@@ -493,7 +715,7 @@ export const WhatsAppConnectCard: React.FC = () => {
                           >
                             {!m.fromMe && (
                               <span className="block text-[10px] font-bold text-[#008069] mb-0.5">
-                                {m.senderName}
+                                {selectedChat.savedName || m.senderName}
                               </span>
                             )}
                             <p className="whitespace-pre-wrap break-words">{m.text}</p>

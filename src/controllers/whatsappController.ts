@@ -26,11 +26,12 @@ export const WhatsAppController = {
   },
 
   async getInbox() {
+    const chats = await WhatsAppModel.getInbox();
     return {
       success: true,
       data: {
         status: WhatsAppModel.getStatus().status,
-        chats: WhatsAppModel.getInbox(),
+        chats,
       },
     };
   },
