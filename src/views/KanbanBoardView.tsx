@@ -70,7 +70,7 @@ export const KanbanBoardView: React.FC<KanbanBoardViewProps> = ({
   };
 
   return (
-    <div className="grid grid-cols-1 md:grid-cols-3 lg:grid-cols-5 gap-4 items-start pb-12">
+    <div className="flex overflow-x-auto snap-x snap-mandatory gap-3 pb-6 md:grid md:grid-cols-3 lg:grid-cols-5 md:gap-4 md:overflow-visible items-start md:pb-12">
       {COLUMNS.map((status) => {
         const config = STATUS_CONFIG[status];
         const items = enquiries.filter((e) => e.status === status);
@@ -79,7 +79,7 @@ export const KanbanBoardView: React.FC<KanbanBoardViewProps> = ({
         return (
           <div
             key={status}
-            className="flex flex-col bg-slate-100/80 rounded-2xl p-3 border border-slate-200/90 min-h-[500px]"
+            className="flex flex-col bg-slate-100/80 rounded-2xl p-3 border border-slate-200/90 min-h-[460px] md:min-h-[500px] min-w-[85vw] sm:min-w-[320px] md:min-w-0 snap-center flex-shrink-0"
           >
             {/* Column Header */}
             <div className="flex items-center justify-between pb-3 mb-3 border-b border-slate-200">

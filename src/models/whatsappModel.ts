@@ -19,6 +19,10 @@ export interface WhatsAppChatMessage {
   text: string;
   fromMe: boolean;
   timestamp: number;
+  mediaType?: "image" | "audio" | null;
+  mediaMimeType?: string | null;
+  isVoiceNote?: boolean;
+  hasMedia?: boolean;
 }
 
 export interface WhatsAppInboxChat {
@@ -43,6 +47,11 @@ interface WhatsAppContactCache {
   picFetchedAt?: number;
 }
 
+interface WhatsAppMediaEntry {
+  buffer: Buffer;
+  mimeType: string;
+}
+
 interface WhatsAppGlobalState {
   sock: any | null;
   status: WhatsAppConnectionStatus;
@@ -52,13 +61,18 @@ interface WhatsAppGlobalState {
   lastError: string | null;
   connectedAt: string | null;
   isInitializing: boolean;
+  reconnectAttempts: number;
+  reconnectTimer: ReturnType<typeof setTimeout> | null;
   messages: WhatsAppChatMessage[];
   contacts: Record<string, WhatsAppContactCache>;
+  mediaCache: Map<string, WhatsAppMediaEntry>;
 }
 
 const globalForWa = globalThis as unknown as {
   __whatsappState?: WhatsAppGlobalState;
 };
+
+const silentLogger = pino({ level: "silent" }) as any;
 
 function getState(): WhatsAppGlobalState {
   if (!globalForWa.__whatsappState) {
@@ -71,17 +85,37 @@ function getState(): WhatsAppGlobalState {
       lastError: null,
       connectedAt: null,
       isInitializing: false,
+      reconnectAttempts: 0,
+      reconnectTimer: null,
       messages: [],
       contacts: {},
+      mediaCache: new Map(),
     };
   }
-  if (!globalForWa.__whatsappState.messages) {
-    globalForWa.__whatsappState.messages = [];
+  const s = globalForWa.__whatsappState;
+  if (!s.messages) s.messages = [];
+  if (!s.contacts) s.contacts = {};
+  if (!s.mediaCache) s.mediaCache = new Map();
+  return s;
+}
+
+const AUTH_DIR =
+  process.env.WHATSAPP_AUTH_DIR ||
+  path.join(os.homedir(), ".enquiryflow-whatsapp-auth");
+
+function hasSavedCredentials(): boolean {
+  if (process.env.VERCEL) return false;
+  try {
+    return fs.existsSync(path.join(AUTH_DIR, "creds.json"));
+  } catch {
+    return false;
   }
-  if (!globalForWa.__whatsappState.contacts) {
-    globalForWa.__whatsappState.contacts = {};
-  }
-  return globalForWa.__whatsappState;
+}
+
+function extractPhoneFromJid(jid?: string | null): string | null {
+  if (!jid) return null;
+  const base = jid.split(":")[0].split("@")[0];
+  return base ? `+${base}` : null;
 }
 
 function recordContacts(rawContacts: any[]) {
@@ -99,34 +133,90 @@ function recordContacts(rawContacts: any[]) {
   }
 }
 
-function extractMessageText(message: any): string {
-  if (!message) return "";
-  if (message.conversation) return message.conversation;
-  if (message.extendedTextMessage?.text) return message.extendedTextMessage.text;
-  if (message.imageMessage) {
-    return message.imageMessage.caption
-      ? `[Image] ${message.imageMessage.caption}`
-      : "[Image]";
+function storeMedia(id: string, buffer: Buffer, mimeType: string) {
+  const s = getState();
+  s.mediaCache.set(id, { buffer, mimeType });
+  if (s.mediaCache.size > 100) {
+    const oldestKey = s.mediaCache.keys().next().value;
+    if (oldestKey) s.mediaCache.delete(oldestKey);
   }
-  if (message.videoMessage) {
-    return message.videoMessage.caption
-      ? `[Video] ${message.videoMessage.caption}`
-      : "[Video]";
-  }
-  if (message.audioMessage) return "[Audio message]";
-  if (message.documentMessage) {
-    return `[Document] ${message.documentMessage.fileName || "File"}`;
-  }
-  if (message.buttonsResponseMessage?.selectedDisplayText) {
-    return message.buttonsResponseMessage.selectedDisplayText;
-  }
-  if (message.listResponseMessage?.title) {
-    return message.listResponseMessage.title;
-  }
-  return "";
 }
 
-function recordMessages(rawMessages: any[]) {
+function extractMessageDetails(message: any): {
+  text: string;
+  mediaType: "image" | "audio" | null;
+  mediaMimeType: string | null;
+  isVoiceNote: boolean;
+} {
+  if (!message) {
+    return { text: "", mediaType: null, mediaMimeType: null, isVoiceNote: false };
+  }
+  if (message.conversation) {
+    return { text: message.conversation, mediaType: null, mediaMimeType: null, isVoiceNote: false };
+  }
+  if (message.extendedTextMessage?.text) {
+    return {
+      text: message.extendedTextMessage.text,
+      mediaType: null,
+      mediaMimeType: null,
+      isVoiceNote: false,
+    };
+  }
+  if (message.imageMessage) {
+    return {
+      text: message.imageMessage.caption || "Photo",
+      mediaType: "image",
+      mediaMimeType: message.imageMessage.mimetype || "image/jpeg",
+      isVoiceNote: false,
+    };
+  }
+  if (message.audioMessage) {
+    const isVoiceNote = Boolean(message.audioMessage.ptt);
+    return {
+      text: isVoiceNote ? "Voice message" : "Audio message",
+      mediaType: "audio",
+      mediaMimeType: message.audioMessage.mimetype || "audio/ogg; codecs=opus",
+      isVoiceNote,
+    };
+  }
+  if (message.videoMessage) {
+    return {
+      text: message.videoMessage.caption
+        ? `[Video] ${message.videoMessage.caption}`
+        : "[Video]",
+      mediaType: null,
+      mediaMimeType: null,
+      isVoiceNote: false,
+    };
+  }
+  if (message.documentMessage) {
+    return {
+      text: `[Document] ${message.documentMessage.fileName || "File"}`,
+      mediaType: null,
+      mediaMimeType: null,
+      isVoiceNote: false,
+    };
+  }
+  if (message.buttonsResponseMessage?.selectedDisplayText) {
+    return {
+      text: message.buttonsResponseMessage.selectedDisplayText,
+      mediaType: null,
+      mediaMimeType: null,
+      isVoiceNote: false,
+    };
+  }
+  if (message.listResponseMessage?.title) {
+    return {
+      text: message.listResponseMessage.title,
+      mediaType: null,
+      mediaMimeType: null,
+      isVoiceNote: false,
+    };
+  }
+  return { text: "", mediaType: null, mediaMimeType: null, isVoiceNote: false };
+}
+
+async function recordMessages(rawMessages: any[], sock?: any, downloadMediaFn?: any) {
   const s = getState();
   const seen = new Set(s.messages.map((m) => m.id));
 
@@ -134,8 +224,8 @@ function recordMessages(rawMessages: any[]) {
     const jid: string | undefined = msg?.key?.remoteJid;
     if (!jid || jid === "status@broadcast" || jid.endsWith("@broadcast")) continue;
 
-    const text = extractMessageText(msg.message);
-    if (!text) continue;
+    const details = extractMessageDetails(msg.message);
+    if (!details.text && !details.mediaType) continue;
 
     const id = msg.key?.id || `${jid}-${Date.now()}-${Math.random()}`;
     if (seen.has(id)) continue;
@@ -147,15 +237,48 @@ function recordMessages(rawMessages: any[]) {
     const fromMe = Boolean(msg.key?.fromMe);
     const senderName = fromMe ? "You" : msg.pushName || phone;
 
-    s.messages.push({
+    const entry: WhatsAppChatMessage = {
       id,
       chatJid: jid,
       senderName,
       phone,
-      text,
+      text: details.text,
       fromMe,
       timestamp,
-    });
+      mediaType: details.mediaType,
+      mediaMimeType: details.mediaMimeType,
+      isVoiceNote: details.isVoiceNote,
+      hasMedia: false,
+    };
+
+    s.messages.push(entry);
+
+    // Download incoming/outgoing image or voice media in the background
+    if (details.mediaType && downloadMediaFn && sock) {
+      downloadMediaFn(
+        msg,
+        "buffer",
+        {},
+        {
+          logger: silentLogger,
+          reuploadRequest: sock.updateMediaMessage,
+        }
+      )
+        .then((buf: Buffer) => {
+          if (buf && buf.length > 0) {
+            storeMedia(
+              id,
+              buf,
+              details.mediaMimeType ||
+                (details.mediaType === "image" ? "image/jpeg" : "audio/ogg")
+            );
+            entry.hasMedia = true;
+          }
+        })
+        .catch(() => {
+          // Media might have expired on older history messages
+        });
+    }
   }
 
   if (s.messages.length > 300) {
@@ -163,19 +286,35 @@ function recordMessages(rawMessages: any[]) {
   }
 }
 
-const AUTH_DIR =
-  process.env.WHATSAPP_AUTH_DIR ||
-  path.join(os.homedir(), ".enquiryflow-whatsapp-auth");
+function scheduleReconnect() {
+  const s = getState();
+  if (process.env.VERCEL || s.reconnectTimer || s.isInitializing) return;
 
-function extractPhoneFromJid(jid?: string | null): string | null {
-  if (!jid) return null;
-  const base = jid.split(":")[0].split("@")[0];
-  return base ? `+${base}` : null;
+  const delayMs = Math.min(20000, 1500 * Math.pow(2, s.reconnectAttempts));
+  s.reconnectAttempts = Math.min(s.reconnectAttempts + 1, 5);
+  s.status = "CONNECTING";
+
+  s.reconnectTimer = setTimeout(() => {
+    s.reconnectTimer = null;
+    WhatsAppModel.connect().catch(() => {});
+  }, delayMs);
 }
 
 export const WhatsAppModel = {
   getStatus() {
     const s = getState();
+
+    // Auto-restore saved session on server restart
+    if (
+      !process.env.VERCEL &&
+      s.status === "DISCONNECTED" &&
+      !s.isInitializing &&
+      !s.reconnectTimer &&
+      hasSavedCredentials()
+    ) {
+      this.connect().catch(() => {});
+    }
+
     return {
       status: s.status,
       qr: s.qr,
@@ -205,6 +344,11 @@ export const WhatsAppModel = {
       return this.getStatus();
     }
 
+    if (s.reconnectTimer) {
+      clearTimeout(s.reconnectTimer);
+      s.reconnectTimer = null;
+    }
+
     s.isInitializing = true;
     s.status = "CONNECTING";
     s.lastError = null;
@@ -217,6 +361,7 @@ export const WhatsAppModel = {
         DisconnectReason,
         fetchLatestBaileysVersion,
         Browsers,
+        downloadMediaMessage,
       } = baileys;
 
       if (!fs.existsSync(AUTH_DIR)) {
@@ -238,10 +383,15 @@ export const WhatsAppModel = {
       const sock = makeWASocket({
         version,
         auth: state,
-        logger: pino({ level: "silent" }) as any,
+        logger: silentLogger,
         browser: Browsers.ubuntu("EnquiryFlow"),
         printQRInTerminal: false,
         syncFullHistory: false,
+        markOnlineOnConnect: false,
+        keepAliveIntervalMs: 25_000,
+        connectTimeoutMs: 60_000,
+        defaultQueryTimeoutMs: 60_000,
+        retryRequestDelayMs: 2000,
       });
 
       s.sock = sock;
@@ -258,7 +408,7 @@ export const WhatsAppModel = {
 
       sock.ev.on("messages.upsert", (payload: { messages?: any[] }) => {
         if (payload?.messages?.length) {
-          recordMessages(payload.messages);
+          recordMessages(payload.messages, sock, downloadMediaMessage);
         }
       });
 
@@ -269,7 +419,7 @@ export const WhatsAppModel = {
             recordContacts(payload.contacts);
           }
           if (payload?.messages?.length) {
-            recordMessages(payload.messages.slice(-100));
+            recordMessages(payload.messages.slice(-100), sock, downloadMediaMessage);
           }
         }
       );
@@ -300,6 +450,7 @@ export const WhatsAppModel = {
             s.status = "CONNECTED";
             s.qr = null;
             s.lastError = null;
+            s.reconnectAttempts = 0;
             s.phoneNumber = extractPhoneFromJid(sock.user?.id);
             s.pushName = sock.user?.name || "WhatsApp User";
             s.connectedAt = new Date().toISOString();
@@ -319,21 +470,16 @@ export const WhatsAppModel = {
 
             if (!shouldReconnect) {
               s.status = "DISCONNECTED";
+              s.reconnectAttempts = 0;
               if (fs.existsSync(AUTH_DIR)) {
                 fs.rmSync(AUTH_DIR, { recursive: true, force: true });
               }
               clearTimeout(timeout);
               finish();
-            } else if (statusCode === 515 || statusCode === DisconnectReason.restartRequired) {
-              s.status = "CONNECTING";
-              s.isInitializing = false;
-              setTimeout(() => {
-                this.connect();
-              }, 1000);
             } else {
-              s.status = "DISCONNECTED";
-              s.lastError =
-                (lastDisconnect?.error as any)?.message || "WhatsApp connection closed";
+              // Automatically reconnect on all transient disconnects
+              s.isInitializing = false;
+              scheduleReconnect();
               clearTimeout(timeout);
               finish();
             }
@@ -352,6 +498,10 @@ export const WhatsAppModel = {
 
   async disconnect() {
     const s = getState();
+    if (s.reconnectTimer) {
+      clearTimeout(s.reconnectTimer);
+      s.reconnectTimer = null;
+    }
     if (s.sock) {
       try {
         await s.sock.logout();
@@ -376,10 +526,16 @@ export const WhatsAppModel = {
     s.connectedAt = null;
     s.lastError = null;
     s.isInitializing = false;
+    s.reconnectAttempts = 0;
     s.messages = [];
     s.contacts = {};
+    s.mediaCache.clear();
 
     return this.getStatus();
+  },
+
+  getMedia(id: string): WhatsAppMediaEntry | null {
+    return getState().mediaCache.get(id) || null;
   },
 
   async getInbox(): Promise<WhatsAppInboxChat[]> {
@@ -430,7 +586,6 @@ export const WhatsAppModel = {
     }
     chats.sort((a, b) => b.lastTimestamp - a.lastTimestamp);
 
-    // Lazy-fetch & cache profile pictures (TTL: 10 minutes) for top chats
     if (s.status === "CONNECTED" && s.sock) {
       const now = Date.now();
       const PIC_TTL = 10 * 60 * 1000;
@@ -486,6 +641,78 @@ export const WhatsAppModel = {
       text,
       fromMe: true,
       timestamp: Date.now(),
+      mediaType: null,
+      mediaMimeType: null,
+      isVoiceNote: false,
+      hasMedia: false,
+    });
+
+    if (s.messages.length > 300) {
+      s.messages = s.messages.slice(-300);
+    }
+
+    return {
+      messageId,
+      to: `+${digits}`,
+    };
+  },
+
+  async sendMedia(
+    phone: string,
+    options: {
+      buffer: Buffer;
+      mimeType: string;
+      mediaType: "image" | "audio";
+      caption?: string;
+      ptt?: boolean;
+    }
+  ) {
+    const s = getState();
+    if (s.status !== "CONNECTED" || !s.sock) {
+      throw new Error("WhatsApp is not connected. Scan the QR code first.");
+    }
+
+    const digits = phone.replace(/[^0-9]/g, "");
+    if (digits.length < 8) {
+      throw new Error("Enter a valid phone number with country code (e.g. 919876543210).");
+    }
+
+    const jid = `${digits}@s.whatsapp.net`;
+    const payload =
+      options.mediaType === "image"
+        ? {
+            image: options.buffer,
+            mimetype: options.mimeType || "image/jpeg",
+            ...(options.caption ? { caption: options.caption } : {}),
+          }
+        : {
+            audio: options.buffer,
+            mimetype: options.mimeType || "audio/ogg; codecs=opus",
+            ptt: options.ptt ?? true,
+          };
+
+    const sent = await s.sock.sendMessage(jid, payload);
+    const messageId = sent?.key?.id || `out-media-${Date.now()}`;
+
+    storeMedia(messageId, options.buffer, options.mimeType);
+
+    s.messages.push({
+      id: messageId,
+      chatJid: jid,
+      senderName: "You",
+      phone: `+${digits}`,
+      text:
+        options.mediaType === "image"
+          ? options.caption || "Photo"
+          : options.ptt ?? true
+            ? "Voice message"
+            : "Audio message",
+      fromMe: true,
+      timestamp: Date.now(),
+      mediaType: options.mediaType,
+      mediaMimeType: options.mimeType,
+      isVoiceNote: options.mediaType === "audio" && (options.ptt ?? true),
+      hasMedia: true,
     });
 
     if (s.messages.length > 300) {

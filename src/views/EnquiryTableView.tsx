@@ -160,8 +160,147 @@ export const EnquiryTableView: React.FC<EnquiryTableViewProps> = ({
         </div>
       </div>
 
-      {/* Table Container */}
-      <div className="overflow-x-auto">
+      {/* Mobile Card List */}
+      <div className="md:hidden divide-y divide-slate-100">
+        {filtered.length === 0 ? (
+          <div className="py-12 text-center text-sm text-slate-400">
+            No customer enquiries match your filters.
+          </div>
+        ) : (
+          filtered.map((enquiry) => {
+            const urgency = getDeliveryUrgency(enquiry.deliveryDate, enquiry.status);
+            const statusConf = STATUS_CONFIG[enquiry.status];
+            const priority = PRIORITY_CONFIG[enquiry.priority] || PRIORITY_CONFIG.MEDIUM;
+
+            return (
+              <div
+                key={enquiry.id}
+                onClick={() => onSelectEnquiry(enquiry)}
+                className="p-4 space-y-3 hover:bg-slate-50 cursor-pointer"
+              >
+                <div className="flex items-start justify-between gap-2">
+                  <div>
+                    <div className="flex items-center gap-2">
+                      <span className="font-bold text-sm text-slate-900">
+                        {enquiry.customerName}
+                      </span>
+                      <span
+                        className={cn(
+                          "text-[10px] font-medium px-2 py-0.2 rounded-full border",
+                          priority.badge
+                        )}
+                      >
+                        {priority.label}
+                      </span>
+                    </div>
+                    <span className="text-[11px] font-mono text-slate-400">
+                      {enquiry.enquiryNumber}
+                      {enquiry.companyName ? ` • ${enquiry.companyName}` : ""}
+                    </span>
+                  </div>
+                  <div className="text-right">
+                    <div className="font-bold text-sm text-slate-900">
+                      {formatCurrency(enquiry.estimatedAmount)}
+                    </div>
+                    {enquiry.advancePaid > 0 && (
+                      <div className="text-[11px] text-emerald-600 font-medium">
+                        Adv: {formatCurrency(enquiry.advancePaid)}
+                      </div>
+                    )}
+                  </div>
+                </div>
+
+                <p className="text-xs text-slate-600 line-clamp-2">{enquiry.productSummary}</p>
+
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-1.5 text-xs">
+                    <Calendar className="w-3.5 h-3.5 text-slate-400" />
+                    <span className="font-medium text-slate-700">
+                      {formatDeliveryDate(enquiry.deliveryDate)}
+                    </span>
+                    <span
+                      className={cn(
+                        "px-2 py-0.5 rounded text-[10px] font-bold border",
+                        urgency.bgClass,
+                        urgency.colorClass
+                      )}
+                    >
+                      {urgency.label}
+                    </span>
+                  </div>
+
+                  <div onClick={(e) => e.stopPropagation()}>
+                    <select
+                      value={enquiry.status}
+                      onChange={(e) =>
+                        onUpdateStatus(
+                          enquiry.id,
+                          e.target.value as EnquiryStatus,
+                          `Status changed from mobile list to ${e.target.value}`
+                        )
+                      }
+                      className={cn(
+                        "px-2.5 py-1 rounded-lg text-xs font-semibold border",
+                        statusConf.badge
+                      )}
+                    >
+                      <option value="ATTEMPT">Attempt</option>
+                      <option value="REATTEMPT">Reattempt</option>
+                      <option value="PENDING">Pending</option>
+                      <option value="CONFIRMED">Confirmed</option>
+                      <option value="PURCHASED">Purchased</option>
+                    </select>
+                  </div>
+                </div>
+
+                <div
+                  className="flex items-center justify-between pt-2 border-t border-slate-100"
+                  onClick={(e) => e.stopPropagation()}
+                >
+                  <div className="flex items-center gap-2">
+                    <a
+                      href={`tel:${enquiry.customerPhone}`}
+                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-blue-50 text-blue-700 text-xs font-semibold"
+                    >
+                      <Phone className="w-3.5 h-3.5" />
+                      <span>Call</span>
+                    </a>
+                    <a
+                      href={`https://wa.me/${enquiry.customerPhone.replace(/[^0-9]/g, "")}`}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-emerald-50 text-emerald-700 text-xs font-semibold"
+                    >
+                      <MessageCircle className="w-3.5 h-3.5" />
+                      <span>WhatsApp</span>
+                    </a>
+                  </div>
+
+                  <div className="flex items-center gap-1">
+                    <button
+                      onClick={() => onEditEnquiry(enquiry)}
+                      className="p-1.5 rounded-lg text-slate-500 hover:text-amber-600 hover:bg-slate-100"
+                      title="Edit"
+                    >
+                      <Edit2 className="w-4 h-4" />
+                    </button>
+                    <button
+                      onClick={() => onDeleteEnquiry(enquiry.id)}
+                      className="p-1.5 rounded-lg text-slate-400 hover:text-red-600 hover:bg-red-50"
+                      title="Delete"
+                    >
+                      <Trash2 className="w-4 h-4" />
+                    </button>
+                  </div>
+                </div>
+              </div>
+            );
+          })
+        )}
+      </div>
+
+      {/* Desktop Table Container */}
+      <div className="hidden md:block overflow-x-auto">
         <table className="w-full text-left border-collapse">
           <thead>
             <tr className="bg-slate-50/80 border-b border-slate-200 text-[11px] font-semibold uppercase tracking-wider text-slate-500">

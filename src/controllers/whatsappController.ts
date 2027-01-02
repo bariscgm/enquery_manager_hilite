@@ -36,6 +36,11 @@ export const WhatsAppController = {
     };
   },
 
+  getMedia(id: string) {
+    if (!id) return null;
+    return WhatsAppModel.getMedia(id);
+  },
+
   async sendMessage(body: { phone?: string; text?: string }) {
     if (!body.phone?.trim()) {
       return { success: false, error: "Phone number is required", status: 400 };
@@ -45,6 +50,32 @@ export const WhatsAppController = {
     }
 
     const res = await WhatsAppModel.sendMessage(body.phone, body.text.trim());
+    return { success: true, data: res };
+  },
+
+  async sendMedia(params: {
+    phone: string;
+    buffer: Buffer;
+    mimeType: string;
+    mediaType: "image" | "audio";
+    caption?: string;
+    ptt?: boolean;
+  }) {
+    if (!params.phone?.trim()) {
+      return { success: false, error: "Phone number is required", status: 400 };
+    }
+    if (!params.buffer || params.buffer.length === 0) {
+      return { success: false, error: "Media file is empty", status: 400 };
+    }
+
+    const res = await WhatsAppModel.sendMedia(params.phone, {
+      buffer: params.buffer,
+      mimeType: params.mimeType,
+      mediaType: params.mediaType,
+      caption: params.caption,
+      ptt: params.ptt,
+    });
+
     return { success: true, data: res };
   },
 };
