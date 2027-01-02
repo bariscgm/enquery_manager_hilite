@@ -52,6 +52,13 @@ interface WhatsAppMediaEntry {
   mimeType: string;
 }
 
+interface WhatsAppChatMeta {
+  id: string;
+  name?: string;
+  conversationTimestamp?: number;
+  unreadCount?: number;
+}
+
 interface WhatsAppGlobalState {
   sock: any | null;
   status: WhatsAppConnectionStatus;
@@ -65,6 +72,7 @@ interface WhatsAppGlobalState {
   reconnectTimer: ReturnType<typeof setTimeout> | null;
   messages: WhatsAppChatMessage[];
   contacts: Record<string, WhatsAppContactCache>;
+  chats: Record<string, WhatsAppChatMeta>;
   mediaCache: Map<string, WhatsAppMediaEntry>;
 }
 
@@ -89,12 +97,14 @@ function getState(): WhatsAppGlobalState {
       reconnectTimer: null,
       messages: [],
       contacts: {},
+      chats: {},
       mediaCache: new Map(),
     };
   }
   const s = globalForWa.__whatsappState;
   if (!s.messages) s.messages = [];
   if (!s.contacts) s.contacts = {};
+  if (!s.chats) s.chats = {};
   if (!s.mediaCache) s.mediaCache = new Map();
   return s;
 }
@@ -103,30 +113,72 @@ const AUTH_DIR =
   process.env.WHATSAPP_AUTH_DIR ||
   path.join(os.homedir(), ".enquiryflow-whatsapp-auth");
 const CONTACTS_FILE = path.join(AUTH_DIR, "contacts.json");
+const CHATS_FILE = path.join(AUTH_DIR, "chats.json");
+const MESSAGES_FILE = path.join(AUTH_DIR, "messages.json");
 
-function loadSavedContacts(): Record<string, WhatsAppContactCache> {
-  if (process.env.VERCEL) return {};
+function loadJsonFile<T>(filePath: string, fallback: T): T {
+  if (process.env.VERCEL) return fallback;
   try {
-    if (fs.existsSync(CONTACTS_FILE)) {
-      const raw = fs.readFileSync(CONTACTS_FILE, "utf8");
+    if (fs.existsSync(filePath)) {
+      const raw = fs.readFileSync(filePath, "utf8");
       const parsed = JSON.parse(raw);
-      if (parsed && typeof parsed === "object") return parsed;
+      if (parsed) return parsed as T;
     }
   } catch {
-    // ignore corrupt contacts cache
+    // ignore corrupt cache
   }
-  return {};
+  return fallback;
 }
 
-function saveContactsToDisk(contacts: Record<string, WhatsAppContactCache>) {
+function saveJsonFile(filePath: string, data: unknown) {
   if (process.env.VERCEL) return;
   try {
     if (!fs.existsSync(AUTH_DIR)) {
       fs.mkdirSync(AUTH_DIR, { recursive: true });
     }
-    fs.writeFileSync(CONTACTS_FILE, JSON.stringify(contacts), "utf8");
+    fs.writeFileSync(filePath, JSON.stringify(data), "utf8");
   } catch {
     // ignore disk write issues
+  }
+}
+
+function loadSavedContacts(): Record<string, WhatsAppContactCache> {
+  return loadJsonFile<Record<string, WhatsAppContactCache>>(CONTACTS_FILE, {});
+}
+
+function saveContactsToDisk(contacts: Record<string, WhatsAppContactCache>) {
+  saveJsonFile(CONTACTS_FILE, contacts);
+}
+
+function recordChats(rawChats: any[]) {
+  const s = getState();
+  if (Object.keys(s.chats).length === 0) {
+    Object.assign(s.chats, loadJsonFile<Record<string, WhatsAppChatMeta>>(CHATS_FILE, {}));
+  }
+  let changed = false;
+  for (const c of rawChats || []) {
+    const jid: string | undefined = c?.id;
+    if (!jid || jid === "status@broadcast" || jid.endsWith("@broadcast")) continue;
+    const prev = s.chats[jid] || { id: jid };
+    const rawTs = Number(c.conversationTimestamp || 0);
+    const tsMs = rawTs > 0 ? (rawTs > 1e12 ? rawTs : rawTs * 1000) : prev.conversationTimestamp;
+    const next: WhatsAppChatMeta = {
+      id: jid,
+      name: c.name || prev.name,
+      conversationTimestamp: tsMs,
+      unreadCount: c.unreadCount !== undefined ? Number(c.unreadCount) : prev.unreadCount,
+    };
+    if (
+      next.name !== prev.name ||
+      next.conversationTimestamp !== prev.conversationTimestamp ||
+      next.unreadCount !== prev.unreadCount
+    ) {
+      s.chats[jid] = next;
+      changed = true;
+    }
+  }
+  if (changed) {
+    saveJsonFile(CHATS_FILE, s.chats);
   }
 }
 
@@ -260,7 +312,11 @@ function extractMessageDetails(message: any): {
 
 async function recordMessages(rawMessages: any[], sock?: any, downloadMediaFn?: any) {
   const s = getState();
+  if (s.messages.length === 0) {
+    s.messages = loadJsonFile<WhatsAppChatMessage[]>(MESSAGES_FILE, []);
+  }
   const seen = new Set(s.messages.map((m) => m.id));
+  let added = false;
 
   for (const msg of rawMessages || []) {
     const jid: string | undefined = msg?.key?.remoteJid;
@@ -294,6 +350,7 @@ async function recordMessages(rawMessages: any[], sock?: any, downloadMediaFn?: 
     };
 
     s.messages.push(entry);
+    added = true;
 
     // Download incoming/outgoing image or voice media in the background
     if (details.mediaType && downloadMediaFn && sock) {
@@ -323,8 +380,11 @@ async function recordMessages(rawMessages: any[], sock?: any, downloadMediaFn?: 
     }
   }
 
-  if (s.messages.length > 300) {
-    s.messages = s.messages.slice(-300);
+  if (s.messages.length > 3000) {
+    s.messages = s.messages.slice(-3000);
+  }
+  if (added) {
+    saveJsonFile(MESSAGES_FILE, s.messages);
   }
 }
 
@@ -428,7 +488,7 @@ export const WhatsAppModel = {
         logger: silentLogger,
         browser: Browsers.ubuntu("EnquiryFlow"),
         printQRInTerminal: false,
-        syncFullHistory: false,
+        syncFullHistory: true,
         markOnlineOnConnect: false,
         keepAliveIntervalMs: 25_000,
         connectTimeoutMs: 60_000,
@@ -439,6 +499,14 @@ export const WhatsAppModel = {
       s.sock = sock;
 
       sock.ev.on("creds.update", saveCreds);
+
+      sock.ev.on("chats.upsert", (chats: any[]) => {
+        recordChats(chats);
+      });
+
+      sock.ev.on("chats.update", (updates: any[]) => {
+        recordChats(updates);
+      });
 
       sock.ev.on("contacts.upsert", (contacts: any[]) => {
         recordContacts(contacts);
@@ -456,12 +524,15 @@ export const WhatsAppModel = {
 
       sock.ev.on(
         "messaging-history.set",
-        (payload: { messages?: any[]; contacts?: any[] }) => {
+        (payload: { chats?: any[]; messages?: any[]; contacts?: any[] }) => {
+          if (payload?.chats?.length) {
+            recordChats(payload.chats);
+          }
           if (payload?.contacts?.length) {
             recordContacts(payload.contacts);
           }
           if (payload?.messages?.length) {
-            recordMessages(payload.messages.slice(-100), sock, downloadMediaMessage);
+            recordMessages(payload.messages, sock, downloadMediaMessage);
           }
         }
       );
@@ -571,6 +642,7 @@ export const WhatsAppModel = {
     s.reconnectAttempts = 0;
     s.messages = [];
     s.contacts = {};
+    s.chats = {};
     s.mediaCache.clear();
 
     return this.getStatus();
@@ -625,7 +697,36 @@ export const WhatsAppModel = {
     if (Object.keys(s.contacts).length === 0) {
       Object.assign(s.contacts, loadSavedContacts());
     }
+    if (Object.keys(s.chats).length === 0) {
+      Object.assign(s.chats, loadJsonFile<Record<string, WhatsAppChatMeta>>(CHATS_FILE, {}));
+    }
+    if (s.messages.length === 0) {
+      s.messages = loadJsonFile<WhatsAppChatMessage[]>(MESSAGES_FILE, []);
+    }
     const byChat = new Map<string, WhatsAppInboxChat>();
+
+    // Seed with all synced WhatsApp chats (including chats whose older messages weren't loaded yet)
+    for (const meta of Object.values(s.chats)) {
+      const contact = s.contacts[meta.id];
+      const phone = extractPhoneFromJid(meta.id) || meta.id;
+      const savedName = contact?.name || null;
+      const pushName = contact?.verifiedName || contact?.notify || meta.name || null;
+      const displayName = savedName || pushName || phone;
+
+      byChat.set(meta.id, {
+        chatJid: meta.id,
+        name: displayName,
+        savedName,
+        pushName,
+        isSavedContact: Boolean(savedName),
+        profilePicUrl: contact?.profilePicUrl ?? null,
+        phone,
+        lastMessage: meta.name ? `Chat: ${displayName}` : "WhatsApp Chat",
+        lastTimestamp: meta.conversationTimestamp || 0,
+        messageCount: 0,
+        messages: [],
+      });
+    }
 
     for (const msg of s.messages) {
       const contact = s.contacts[msg.chatJid];
@@ -732,9 +833,10 @@ export const WhatsAppModel = {
       hasMedia: false,
     });
 
-    if (s.messages.length > 300) {
-      s.messages = s.messages.slice(-300);
+    if (s.messages.length > 3000) {
+      s.messages = s.messages.slice(-3000);
     }
+    saveJsonFile(MESSAGES_FILE, s.messages);
 
     return {
       messageId,
@@ -800,9 +902,10 @@ export const WhatsAppModel = {
       hasMedia: true,
     });
 
-    if (s.messages.length > 300) {
-      s.messages = s.messages.slice(-300);
+    if (s.messages.length > 3000) {
+      s.messages = s.messages.slice(-3000);
     }
+    saveJsonFile(MESSAGES_FILE, s.messages);
 
     return {
       messageId,
