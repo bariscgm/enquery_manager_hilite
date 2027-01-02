@@ -102,17 +102,29 @@ export const EnquiryModel = {
       .toString()
       .padStart(2, "0")}`;
 
-    const { count, error } = await supabase
+    const { data: latestRows, error } = await supabase
       .from("Enquiry")
-      .select("id", { count: "exact", head: true })
-      .like("enquiryNumber", `${prefix}%`);
+      .select("enquiryNumber")
+      .like("enquiryNumber", `${prefix}-%`)
+      .order("enquiryNumber", { ascending: false })
+      .limit(1);
 
     if (error) throw new Error(error.message);
-    return `${prefix}-${((count || 0) + 1).toString().padStart(4, "0")}`;
+
+    let nextSeq = 1;
+    const latestNum = latestRows?.[0]?.enquiryNumber;
+    if (latestNum) {
+      const lastPart = latestNum.split("-").pop() || "";
+      const parsed = parseInt(lastPart, 10);
+      if (!isNaN(parsed)) {
+        nextSeq = parsed + 1;
+      }
+    }
+
+    return `${prefix}-${nextSeq.toString().padStart(4, "0")}`;
   },
 
   async create(data: CreateEnquiryInput) {
-    const enquiryNumber = await this.generateEnquiryNumber();
     const deliveryDate = new Date(data.deliveryDate);
     const followUpDate = data.followUpDate ? new Date(data.followUpDate) : null;
 
@@ -134,31 +146,50 @@ export const EnquiryModel = {
 
     const initialStatus = data.status || "PENDING";
 
-    const { data: created, error } = await supabase
-      .from("Enquiry")
-      .insert({
-        enquiryNumber,
-        customerName: data.customerName,
-        customerPhone: data.customerPhone,
-        customerEmail: data.customerEmail || null,
-        customerAddress: data.customerAddress || null,
-        companyName: data.companyName || null,
-        productSummary: data.productSummary,
-        estimatedAmount,
-        advancePaid: Number(data.advancePaid) || 0,
-        status: initialStatus,
-        priority: data.priority || "MEDIUM",
-        deliveryDate: deliveryDate.toISOString(),
-        followUpDate: followUpDate ? followUpDate.toISOString() : null,
-        deliveryAddress: data.deliveryAddress || data.customerAddress || null,
-        source: data.source || "Phone Call",
-        notes: data.notes || null,
-        categoryId: data.categoryId || null,
-      })
-      .select()
-      .single();
+    let created: any = null;
+    let lastError: any = null;
 
-    if (error) throw new Error(error.message);
+    for (let attempt = 0; attempt < 3; attempt++) {
+      const enquiryNumber = await this.generateEnquiryNumber();
+      const { data: inserted, error } = await supabase
+        .from("Enquiry")
+        .insert({
+          enquiryNumber,
+          customerName: data.customerName,
+          customerPhone: data.customerPhone,
+          customerEmail: data.customerEmail || null,
+          customerAddress: data.customerAddress || null,
+          companyName: data.companyName || null,
+          productSummary: data.productSummary,
+          estimatedAmount,
+          advancePaid: Number(data.advancePaid) || 0,
+          status: initialStatus,
+          priority: data.priority || "MEDIUM",
+          deliveryDate: deliveryDate.toISOString(),
+          followUpDate: followUpDate ? followUpDate.toISOString() : null,
+          deliveryAddress: data.deliveryAddress || data.customerAddress || null,
+          source: data.source || "Phone Call",
+          notes: data.notes || null,
+          categoryId: data.categoryId || null,
+        })
+        .select()
+        .single();
+
+      if (!error) {
+        created = inserted;
+        lastError = null;
+        break;
+      }
+
+      lastError = error;
+      if (error.code !== "23505") {
+        break;
+      }
+    }
+
+    if (lastError || !created) {
+      throw new Error(lastError?.message || "Failed to create enquiry");
+    }
 
     if (itemsData.length > 0) {
       const { error: itemsErr } = await supabase
