@@ -245,6 +245,8 @@ export const WhatsAppConnectCard: React.FC<WhatsAppConnectCardProps> = ({
     }
   }, [fetchContacts]);
 
+  const autoStartedRef = useRef(false);
+
   const fetchStatus = useCallback(async () => {
     try {
       const res = await fetch("/api/whatsapp");
@@ -254,6 +256,18 @@ export const WhatsAppConnectCard: React.FC<WhatsAppConnectCardProps> = ({
         await renderQr(json.data.qr);
         if (json.data.status === "CONNECTED") {
           await fetchInbox();
+        } else if (
+          json.data.status === "DISCONNECTED" &&
+          !json.data.isServerless &&
+          !autoStartedRef.current
+        ) {
+          autoStartedRef.current = true;
+          const postRes = await fetch("/api/whatsapp", { method: "POST" });
+          const postJson = await postRes.json();
+          if (postJson.data) {
+            setWaState(postJson.data);
+            await renderQr(postJson.data.qr);
+          }
         }
       }
     } catch {
@@ -1284,18 +1298,20 @@ export const WhatsAppConnectCard: React.FC<WhatsAppConnectCardProps> = ({
                 </button>
               </div>
 
-              {/* Link with Phone Number (Code) right next to QR */}
+              {/* Generate Link Code for Phone (WhatsApp Pairing Code) */}
               <div className="bg-slate-50 border border-slate-200 rounded-2xl p-4 space-y-3">
-                <div className="flex items-center space-x-2 text-xs font-bold text-slate-800">
-                  <KeyRound className="w-4 h-4 text-[#128c7e]" />
-                  <span>Link with Phone Number (Code)</span>
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-center space-x-2 text-xs font-bold text-slate-800">
+                    <KeyRound className="w-4 h-4 text-[#128c7e]" />
+                    <span>Generate WhatsApp Link Code (for your phone)</span>
+                  </div>
                 </div>
                 <p className="text-[11px] text-slate-500">
-                  Enter your WhatsApp number with country code (e.g.{" "}
+                  WhatsApp generates a pairing code for your phone number. Type your WhatsApp number (e.g.{" "}
                   <code className="bg-white px-1 py-0.5 rounded border border-slate-200 font-mono">
                     919876543210
                   </code>
-                  ), then enter the generated code in{" "}
+                  ) to get your <strong>Link Code</strong> here, then enter that code inside{" "}
                   <strong>WhatsApp → Linked Devices → Link with phone number instead</strong>.
                 </p>
 
