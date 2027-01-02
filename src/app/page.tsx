@@ -83,6 +83,7 @@ export default function DashboardPage() {
 
   // Handler: Create or Update Enquiry
   const handleSaveEnquiry = async (data: CreateEnquiryInput) => {
+    const shouldSwitchToEnquiries = Boolean(leadPrefill);
     try {
       if (editingEnquiry) {
         // Update
@@ -107,6 +108,9 @@ export default function DashboardPage() {
       setEditingEnquiry(null);
       setLeadPrefill(null);
       await fetchData();
+      if (shouldSwitchToEnquiries) {
+        setActiveTab("kanban");
+      }
     } catch (err: any) {
       alert(`Error: ${err.message}`);
     }

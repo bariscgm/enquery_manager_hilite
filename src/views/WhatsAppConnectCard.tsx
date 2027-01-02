@@ -357,11 +357,14 @@ export const WhatsAppConnectCard: React.FC<WhatsAppConnectCardProps> = ({
       .map((m) => `${m.fromMe ? "Admin" : chat.name}: ${m.text}`)
       .join("\n");
 
+    const cleanDigits = chat.phone.replace(/[^0-9]/g, "");
+    const formattedPhone = cleanDigits ? `+${cleanDigits}` : chat.phone;
+
     onSaveToLead({
       customerName: chat.savedName || chat.pushName || chat.name,
-      customerPhone: chat.phone,
+      customerPhone: formattedPhone,
       productSummary: latestIncoming?.text || chat.lastMessage || "WhatsApp enquiry",
-      notes: `Imported from WhatsApp chat (${chat.phone}):\n${recentContext}`,
+      notes: `Imported from WhatsApp chat (${formattedPhone}):\n${recentContext}`,
       source: "WhatsApp",
     });
   };
