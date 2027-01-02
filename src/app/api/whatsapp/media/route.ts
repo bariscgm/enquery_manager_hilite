@@ -5,7 +5,8 @@ export const dynamic = "force-dynamic";
 
 export async function GET(request: NextRequest) {
   const id = request.nextUrl.searchParams.get("id") || "";
-  const media = WhatsAppController.getMedia(id);
+  const sessionId = request.nextUrl.searchParams.get("sessionId");
+  const media = WhatsAppController.getMedia(id, sessionId);
 
   if (!media) {
     return NextResponse.json({ success: false, error: "Media not found" }, { status: 404 });

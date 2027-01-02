@@ -7,6 +7,7 @@ export async function POST(request: NextRequest) {
   try {
     const formData = await request.formData();
     const phone = String(formData.get("phone") || "");
+    const sessionId = formData.get("sessionId") ? String(formData.get("sessionId")) : undefined;
     const mediaTypeRaw = String(formData.get("mediaType") || "image");
     const caption = formData.get("caption") ? String(formData.get("caption")) : undefined;
     const ptt = formData.get("ptt") !== "false";
@@ -29,6 +30,7 @@ export async function POST(request: NextRequest) {
       mediaType,
       caption,
       ptt,
+      sessionId,
     });
 
     return NextResponse.json(result, { status: (result as any).status || 200 });

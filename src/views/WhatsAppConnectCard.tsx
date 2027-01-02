@@ -1,6 +1,8 @@
 "use client";
 
 import React, { useCallback, useEffect, useRef, useState } from "react";
+import Link from "next/link";
+import { useRouter } from "next/navigation";
 import QRCode from "qrcode";
 import {
   MessageCircle,
@@ -26,6 +28,7 @@ import {
   KeyRound,
   Copy,
   Check,
+  ExternalLink,
 } from "lucide-react";
 import { cn } from "@/lib/utils";
 
@@ -37,7 +40,17 @@ type WhatsAppStatus =
   | "SERVERLESS_UNSUPPORTED"
   | "ERROR";
 
+export interface WhatsAppSessionSummary {
+  sessionId: string;
+  status: WhatsAppStatus;
+  phoneNumber: string | null;
+  pushName: string | null;
+  connectedAt: string | null;
+  chatCount: number;
+}
+
 interface WhatsAppStateDTO {
+  sessionId?: string;
   status: WhatsAppStatus;
   qr: string | null;
   pairingCode?: string | null;
@@ -47,6 +60,7 @@ interface WhatsAppStateDTO {
   lastError: string | null;
   connectedAt: string | null;
   isServerless: boolean;
+  sessions?: WhatsAppSessionSummary[];
 }
 
 interface WhatsAppMessageItem {
@@ -97,6 +111,8 @@ export interface WhatsAppLeadPrefill {
 
 interface WhatsAppConnectCardProps {
   onSaveToLead?: (lead: WhatsAppLeadPrefill) => void;
+  mode?: "linker" | "workspace";
+  initialSessionId?: string | null;
 }
 
 function ContactAvatar({
@@ -151,7 +167,12 @@ function ContactAvatar({
 
 export const WhatsAppConnectCard: React.FC<WhatsAppConnectCardProps> = ({
   onSaveToLead,
+  mode = "linker",
+  initialSessionId = null,
 }) => {
+  const router = useRouter();
+  const [activeSessionId, setActiveSessionId] = useState<string>(initialSessionId || "");
+  const [sessions, setSessions] = useState<WhatsAppSessionSummary[]>([]);
   const [waState, setWaState] = useState<WhatsAppStateDTO>({
     status: "DISCONNECTED",
     qr: null,
@@ -160,6 +181,7 @@ export const WhatsAppConnectCard: React.FC<WhatsAppConnectCardProps> = ({
     lastError: null,
     connectedAt: null,
     isServerless: false,
+    sessions: [],
   });
   const [qrImage, setQrImage] = useState<string>("");
   const [isActionLoading, setIsActionLoading] = useState(false);
@@ -168,7 +190,7 @@ export const WhatsAppConnectCard: React.FC<WhatsAppConnectCardProps> = ({
   const [isRequestingCode, setIsRequestingCode] = useState(false);
   const [copiedPairCode, setCopiedPairCode] = useState(false);
 
-  // Inbox & Contacts state
+  // Inbox & Contacts state (used in workspace mode)
   const [chats, setChats] = useState<WhatsAppInboxChat[]>([]);
   const [contacts, setContacts] = useState<WhatsAppContactItem[]>([]);
   const [sidebarTab, setSidebarTab] = useState<"chats" | "contacts">("chats");
@@ -195,6 +217,15 @@ export const WhatsAppConnectCard: React.FC<WhatsAppConnectCardProps> = ({
   const [isRecording, setIsRecording] = useState(false);
   const [recordingSeconds, setRecordingSeconds] = useState(0);
 
+  const linkerInitRef = useRef(false);
+  const redirectedRef = useRef(false);
+
+  useEffect(() => {
+    if (initialSessionId) {
+      setActiveSessionId(initialSessionId);
+    }
+  }, [initialSessionId]);
+
   const renderQr = useCallback(async (qrString: string | null) => {
     if (!qrString) {
       setQrImage("");
@@ -216,9 +247,10 @@ export const WhatsAppConnectCard: React.FC<WhatsAppConnectCardProps> = ({
     }
   }, []);
 
-  const fetchContacts = useCallback(async () => {
+  const fetchContacts = useCallback(async (sid: string) => {
+    if (!sid) return;
     try {
-      const res = await fetch("/api/whatsapp/contacts");
+      const res = await fetch(`/api/whatsapp/contacts?sessionId=${encodeURIComponent(sid)}`);
       const json = await res.json();
       if (json.success && Array.isArray(json.data)) {
         setContacts(json.data);
@@ -228,52 +260,92 @@ export const WhatsAppConnectCard: React.FC<WhatsAppConnectCardProps> = ({
     }
   }, []);
 
-  const fetchInbox = useCallback(async () => {
-    try {
-      const [inboxRes] = await Promise.all([fetch("/api/whatsapp/inbox"), fetchContacts()]);
-      const json = await inboxRes.json();
-      if (json.success && json.data?.chats) {
-        const list: WhatsAppInboxChat[] = json.data.chats;
-        setChats(list);
-        setSelectedChatJid((prev) => {
-          if (prev && list.some((c) => c.chatJid === prev)) return prev;
-          return prev || list[0]?.chatJid || "";
-        });
+  const fetchInbox = useCallback(
+    async (sid: string) => {
+      if (!sid) return;
+      try {
+        const [inboxRes] = await Promise.all([
+          fetch(`/api/whatsapp/inbox?sessionId=${encodeURIComponent(sid)}`),
+          fetchContacts(sid),
+        ]);
+        const json = await inboxRes.json();
+        if (json.success && json.data?.chats) {
+          const list: WhatsAppInboxChat[] = json.data.chats;
+          setChats(list);
+          setSelectedChatJid((prev) => {
+            if (prev && list.some((c) => c.chatJid === prev)) return prev;
+            return prev || list[0]?.chatJid || "";
+          });
+        }
+      } catch {
+        // ignore transient polling errors
       }
-    } catch {
-      // ignore transient polling errors
-    }
-  }, [fetchContacts]);
+    },
+    [fetchContacts]
+  );
 
-  const autoStartedRef = useRef(false);
-
+  // Initialize linker or workspace session
   const fetchStatus = useCallback(async () => {
     try {
-      const res = await fetch("/api/whatsapp");
+      const targetSid = activeSessionId;
+      const query = targetSid ? `?sessionId=${encodeURIComponent(targetSid)}` : "";
+      const res = await fetch(`/api/whatsapp${query}`);
       const json = await res.json();
-      if (json.success && json.data) {
-        setWaState(json.data);
-        await renderQr(json.data.qr);
-        if (json.data.status === "CONNECTED") {
-          await fetchInbox();
-        } else if (
-          json.data.status === "DISCONNECTED" &&
-          !json.data.isServerless &&
-          !autoStartedRef.current
-        ) {
-          autoStartedRef.current = true;
-          const postRes = await fetch("/api/whatsapp", { method: "POST" });
-          const postJson = await postRes.json();
-          if (postJson.data) {
-            setWaState(postJson.data);
-            await renderQr(postJson.data.qr);
+      if (!json.success || !json.data) return;
+
+      const data: WhatsAppStateDTO = json.data;
+      if (Array.isArray(data.sessions)) {
+        setSessions(data.sessions);
+      }
+
+      // In Linker mode, always keep a fresh unregistered session slot for linking another WhatsApp
+      if (mode === "linker" && !linkerInitRef.current && !data.isServerless) {
+        linkerInitRef.current = true;
+        if (!targetSid || data.status === "CONNECTED") {
+          const newRes = await fetch("/api/whatsapp", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ action: "new" }),
+          });
+          const newJson = await newRes.json();
+          if (newJson.data) {
+            setActiveSessionId(newJson.data.sessionId);
+            setWaState(newJson.data);
+            if (Array.isArray(newJson.data.sessions)) setSessions(newJson.data.sessions);
+            await renderQr(newJson.data.qr);
+            return;
           }
         }
+      }
+
+      // In Workspace mode, pick first connected session if none selected
+      if (mode === "workspace" && !targetSid && data.sessionId) {
+        setActiveSessionId(data.sessionId);
+      }
+
+      setWaState(data);
+      await renderQr(data.qr);
+
+      // When a new WhatsApp logs in inside Linker mode, open dedicated /whatsapp page!
+      if (
+        mode === "linker" &&
+        data.status === "CONNECTED" &&
+        data.sessionId &&
+        data.sessionId === activeSessionId &&
+        !redirectedRef.current
+      ) {
+        redirectedRef.current = true;
+        router.push(`/whatsapp?sessionId=${encodeURIComponent(data.sessionId)}`);
+        return;
+      }
+
+      if (mode === "workspace" && data.status === "CONNECTED" && (data.sessionId || targetSid)) {
+        await fetchInbox(data.sessionId || targetSid);
       }
     } catch {
       // ignore transient error
     }
-  }, [renderQr, fetchInbox]);
+  }, [activeSessionId, mode, renderQr, fetchInbox, router]);
 
   useEffect(() => {
     fetchStatus();
@@ -284,13 +356,12 @@ export const WhatsAppConnectCard: React.FC<WhatsAppConnectCardProps> = ({
       const interval = setInterval(fetchStatus, 2500);
       return () => clearInterval(interval);
     }
-    if (waState.status === "CONNECTED") {
-      const interval = setInterval(fetchInbox, 3000);
+    if (mode === "workspace" && waState.status === "CONNECTED" && activeSessionId) {
+      const interval = setInterval(() => fetchInbox(activeSessionId), 3000);
       return () => clearInterval(interval);
     }
-  }, [waState.status, fetchStatus, fetchInbox]);
+  }, [waState.status, mode, activeSessionId, fetchStatus, fetchInbox]);
 
-  // Voice recording timer
   useEffect(() => {
     if (!isRecording) return;
     const t = setInterval(() => {
@@ -299,19 +370,23 @@ export const WhatsAppConnectCard: React.FC<WhatsAppConnectCardProps> = ({
     return () => clearInterval(t);
   }, [isRecording]);
 
-  const handleConnect = async () => {
+  const handleStartNewLinkSlot = async () => {
     setIsActionLoading(true);
     setSendFeedback("");
     setPairCodeError("");
+    redirectedRef.current = false;
     try {
-      const res = await fetch("/api/whatsapp", { method: "POST" });
+      const res = await fetch("/api/whatsapp", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ action: "new" }),
+      });
       const json = await res.json();
       if (json.data) {
+        setActiveSessionId(json.data.sessionId);
         setWaState(json.data);
+        if (Array.isArray(json.data.sessions)) setSessions(json.data.sessions);
         await renderQr(json.data.qr);
-        if (json.data.status === "CONNECTED") {
-          await fetchInbox();
-        }
       }
     } finally {
       setIsActionLoading(false);
@@ -327,7 +402,10 @@ export const WhatsAppConnectCard: React.FC<WhatsAppConnectCardProps> = ({
       const res = await fetch("/api/whatsapp/pair-code", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ phone: linkPhoneInput.trim() }),
+        body: JSON.stringify({
+          phone: linkPhoneInput.trim(),
+          sessionId: activeSessionId || undefined,
+        }),
       });
       const json = await res.json();
       if (!json.success) {
@@ -335,6 +413,7 @@ export const WhatsAppConnectCard: React.FC<WhatsAppConnectCardProps> = ({
         return;
       }
       if (json.data) {
+        if (json.data.sessionId) setActiveSessionId(json.data.sessionId);
         setWaState(json.data);
         await renderQr(json.data.qr);
       }
@@ -356,19 +435,26 @@ export const WhatsAppConnectCard: React.FC<WhatsAppConnectCardProps> = ({
     }
   };
 
-  const handleDisconnect = async () => {
+  const handleDisconnectSession = async (sidToDisconnect: string) => {
     if (!confirm("Disconnect this WhatsApp account from EnquiryFlow?")) return;
     setIsActionLoading(true);
-    setSendFeedback("");
     try {
-      const res = await fetch("/api/whatsapp", { method: "DELETE" });
+      const res = await fetch(`/api/whatsapp?sessionId=${encodeURIComponent(sidToDisconnect)}`, {
+        method: "DELETE",
+      });
       const json = await res.json();
-      if (json.data) {
-        setWaState(json.data);
-        setQrImage("");
-        setChats([]);
-        setSelectedChatJid("");
-        setShowProfilePanel(false);
+      if (json.data?.sessions) {
+        setSessions(json.data.sessions);
+      }
+      if (mode === "workspace" && sidToDisconnect === activeSessionId) {
+        const nextSess = json.data?.sessions?.[0]?.sessionId;
+        if (nextSess) {
+          router.push(`/whatsapp?sessionId=${encodeURIComponent(nextSess)}`);
+        } else {
+          router.push("/?tab=devices");
+        }
+      } else {
+        await fetchStatus();
       }
     } finally {
       setIsActionLoading(false);
@@ -440,14 +526,18 @@ export const WhatsAppConnectCard: React.FC<WhatsAppConnectCardProps> = ({
       const res = await fetch("/api/whatsapp/send", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ phone: selectedChat.phone, text: replyText.trim() }),
+        body: JSON.stringify({
+          phone: selectedChat.phone,
+          text: replyText.trim(),
+          sessionId: activeSessionId,
+        }),
       });
       const json = await res.json();
       if (!json.success) {
         setSendFeedback(`Error: ${json.error}`);
       } else {
         setReplyText("");
-        await fetchInbox();
+        await fetchInbox(activeSessionId);
       }
     } catch (err: any) {
       setSendFeedback(`Error: ${err.message}`);
@@ -468,6 +558,7 @@ export const WhatsAppConnectCard: React.FC<WhatsAppConnectCardProps> = ({
     try {
       const formData = new FormData();
       formData.append("phone", phone);
+      formData.append("sessionId", activeSessionId);
       formData.append("mediaType", mediaType);
       formData.append("ptt", mediaType === "audio" ? "true" : "false");
       if (caption?.trim()) {
@@ -484,7 +575,7 @@ export const WhatsAppConnectCard: React.FC<WhatsAppConnectCardProps> = ({
         setSendFeedback(`Error: ${json.error}`);
       } else {
         if (mediaType === "image") setReplyText("");
-        await fetchInbox();
+        await fetchInbox(activeSessionId);
       }
     } catch (err: any) {
       setSendFeedback(`Error: ${err.message}`);
@@ -571,7 +662,11 @@ export const WhatsAppConnectCard: React.FC<WhatsAppConnectCardProps> = ({
       const res = await fetch("/api/whatsapp/send", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ phone: newChatPhone, text: newChatText }),
+        body: JSON.stringify({
+          phone: newChatPhone,
+          text: newChatText,
+          sessionId: activeSessionId,
+        }),
       });
       const json = await res.json();
       if (!json.success) {
@@ -580,7 +675,7 @@ export const WhatsAppConnectCard: React.FC<WhatsAppConnectCardProps> = ({
         setSendFeedback(`Sent to ${json.data.to}!`);
         setShowNewChat(false);
         setNewChatPhone("");
-        await fetchInbox();
+        await fetchInbox(activeSessionId);
       }
     } catch (err: any) {
       setSendFeedback(`Error: ${err.message}`);
@@ -598,17 +693,21 @@ export const WhatsAppConnectCard: React.FC<WhatsAppConnectCardProps> = ({
   return (
     <div className="bg-white rounded-3xl border border-slate-200 shadow-lg overflow-hidden">
       {/* Header */}
-      <div className="bg-[#128c7e] px-6 py-4 flex items-center justify-between text-white">
+      <div className="bg-[#128c7e] px-6 py-4 flex flex-wrap items-center justify-between gap-2 text-white">
         <div className="flex items-center space-x-3">
           <div className="p-2 rounded-xl bg-white/20">
             <MessageCircle className="w-5 h-5 text-white" />
           </div>
           <div>
             <h3 className="text-sm font-bold tracking-tight">
-              WhatsApp Account &amp; Message Inbox
+              {mode === "workspace"
+                ? "WhatsApp Web Workspace"
+                : "WhatsApp Accounts & Link Another WhatsApp"}
             </h3>
             <p className="text-[11px] text-emerald-100">
-              Auto-reconnecting session • Supports text, images, voice messages &amp; Save to Lead
+              {mode === "workspace"
+                ? "Full chat history, saved contacts, voice notes, images & Save to Lead"
+                : "Scan QR or use Link Code — opens in a dedicated WhatsApp page when connected"}
             </p>
           </div>
         </div>
@@ -624,19 +723,78 @@ export const WhatsAppConnectCard: React.FC<WhatsAppConnectCardProps> = ({
           )}
         >
           {waState.status === "CONNECTED"
-            ? "Connected • Auto-Sync"
+            ? "Connected"
             : waState.status === "QR_READY"
               ? "QR Ready"
               : waState.status === "CONNECTING"
                 ? "Connecting..."
                 : waState.status === "SERVERLESS_UNSUPPORTED"
                   ? "Local / Node Only"
-                  : "Disconnected"}
+                  : "Ready to Link"}
         </span>
       </div>
 
       {/* Body */}
-      <div className="p-6 space-y-5">
+      <div className="p-4 sm:p-6 space-y-5">
+        {/* Connected WhatsApp Accounts List (Shown in Linker mode when accounts exist) */}
+        {mode === "linker" && sessions.length > 0 && (
+          <div className="bg-emerald-50/60 border border-emerald-200 rounded-2xl p-4 space-y-3">
+            <div className="flex items-center justify-between">
+              <h4 className="text-xs font-bold uppercase tracking-wider text-emerald-900">
+                Connected WhatsApp Accounts ({sessions.length})
+              </h4>
+              <span className="text-[11px] text-emerald-700 font-medium">
+                Click Open to view full-page WhatsApp Inbox
+              </span>
+            </div>
+
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+              {sessions.map((sess) => (
+                <div
+                  key={sess.sessionId}
+                  className="bg-white border border-emerald-200 rounded-xl p-3 flex items-center justify-between gap-3 shadow-2xs"
+                >
+                  <div className="flex items-center space-x-3 min-w-0">
+                    <div className="w-10 h-10 rounded-full bg-[#25D366] text-white flex items-center justify-center flex-shrink-0">
+                      <CheckCircle2 className="w-5 h-5" />
+                    </div>
+                    <div className="min-w-0">
+                      <p className="font-bold text-xs text-slate-900 truncate">
+                        {sess.pushName || "WhatsApp Account"}
+                      </p>
+                      <p className="text-[11px] font-mono text-slate-500 truncate">
+                        {sess.phoneNumber || sess.sessionId} •{" "}
+                        <span className="text-emerald-700 font-sans font-semibold">
+                          {sess.status === "CONNECTED" ? "Online" : sess.status}
+                        </span>
+                      </p>
+                    </div>
+                  </div>
+
+                  <div className="flex items-center gap-1.5 flex-shrink-0">
+                    <Link
+                      href={`/whatsapp?sessionId=${encodeURIComponent(sess.sessionId)}`}
+                      className="inline-flex items-center space-x-1 px-3 py-1.5 rounded-lg bg-[#128c7e] hover:bg-[#0e7368] text-white text-xs font-bold transition-colors"
+                    >
+                      <span>Open</span>
+                      <ExternalLink className="w-3 h-3" />
+                    </Link>
+                    <button
+                      type="button"
+                      onClick={() => handleDisconnectSession(sess.sessionId)}
+                      disabled={isActionLoading}
+                      title="Disconnect WhatsApp"
+                      className="p-1.5 rounded-lg text-red-600 hover:bg-red-50 border border-red-200 transition-colors"
+                    >
+                      <LogOut className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
+
         {waState.status === "SERVERLESS_UNSUPPORTED" ? (
           <div className="bg-amber-50 border border-amber-200 rounded-2xl p-4 flex items-start space-x-3 text-xs text-amber-900">
             <AlertTriangle className="w-5 h-5 text-amber-600 flex-shrink-0 mt-0.5" />
@@ -644,16 +802,13 @@ export const WhatsAppConnectCard: React.FC<WhatsAppConnectCardProps> = ({
               <p className="font-bold">WhatsApp Web Socket requires a persistent Node.js server</p>
               <p className="text-amber-800">
                 Vercel Serverless functions terminate after each HTTP request, so live WhatsApp Web
-                QR sockets cannot stay open on Vercel. Run the app locally with{" "}
-                <code className="bg-amber-100 px-1.5 py-0.5 rounded font-mono">npm run dev</code> or{" "}
-                <code className="bg-amber-100 px-1.5 py-0.5 rounded font-mono">npm start</code> (or host
-                on Railway / Render / VPS) to scan and view your WhatsApp inbox.
+                QR sockets cannot stay open on Vercel. Run locally or host on Render/Railway/VPS.
               </p>
             </div>
           </div>
-        ) : waState.status === "CONNECTED" ? (
+        ) : mode === "workspace" && waState.status === "CONNECTED" ? (
           <>
-            {/* Connected Account Bar */}
+            {/* Connected Account Bar in Dedicated Workspace */}
             <div className="bg-emerald-50/70 border border-emerald-200 rounded-2xl p-4 flex flex-wrap items-center justify-between gap-3">
               <div className="flex items-center space-x-3">
                 <div className="w-11 h-11 rounded-2xl bg-[#25D366] text-white flex items-center justify-center shadow-sm">
@@ -666,16 +821,19 @@ export const WhatsAppConnectCard: React.FC<WhatsAppConnectCardProps> = ({
                   <p className="text-xs font-mono text-emerald-800 flex items-center gap-1">
                     <Phone className="w-3 h-3" />
                     <span>{waState.phoneNumber || "Linked"}</span>
-                    {waState.connectedAt && (
-                      <span className="text-slate-500 font-sans ml-1">
-                        • Stable Auto-Reconnect On
-                      </span>
-                    )}
+                    <span className="text-slate-500 font-sans ml-1">• Stable Auto-Reconnect On</span>
                   </p>
                 </div>
               </div>
 
-              <div className="flex items-center gap-2">
+              <div className="flex flex-wrap items-center gap-2">
+                <Link
+                  href="/?tab=devices"
+                  className="inline-flex items-center space-x-1.5 px-3 py-1.5 rounded-xl bg-white hover:bg-slate-100 text-slate-700 border border-slate-200 text-xs font-semibold transition-colors"
+                >
+                  <Plus className="w-3.5 h-3.5" />
+                  <span>Link Another WhatsApp</span>
+                </Link>
                 <button
                   type="button"
                   onClick={() => setShowNewChat((v) => !v)}
@@ -686,14 +844,14 @@ export const WhatsAppConnectCard: React.FC<WhatsAppConnectCardProps> = ({
                 </button>
                 <button
                   type="button"
-                  onClick={fetchInbox}
+                  onClick={() => fetchInbox(activeSessionId)}
                   className="inline-flex items-center space-x-1.5 px-3 py-1.5 rounded-xl bg-white hover:bg-slate-100 text-slate-700 border border-slate-200 text-xs font-semibold transition-colors"
                 >
                   <RefreshCw className="w-3.5 h-3.5" />
                   <span>Refresh</span>
                 </button>
                 <button
-                  onClick={handleDisconnect}
+                  onClick={() => handleDisconnectSession(activeSessionId)}
                   disabled={isActionLoading}
                   className="inline-flex items-center space-x-1.5 px-3 py-1.5 rounded-xl bg-white hover:bg-red-50 text-red-600 border border-red-200 text-xs font-semibold transition-colors disabled:opacity-50"
                 >
@@ -756,15 +914,14 @@ export const WhatsAppConnectCard: React.FC<WhatsAppConnectCardProps> = ({
             )}
 
             {/* 2-Pane WhatsApp Message Inbox */}
-            <div className="border border-slate-200 rounded-2xl overflow-hidden grid grid-cols-1 md:grid-cols-3 min-h-[430px] bg-slate-50">
-              {/* Left Pane: Chats & Synced Contacts (WhatsApp Web style) */}
+            <div className="border border-slate-200 rounded-2xl overflow-hidden grid grid-cols-1 md:grid-cols-3 min-h-[520px] bg-slate-50">
+              {/* Left Pane: Chats & Synced Contacts */}
               <div
                 className={cn(
                   "bg-white border-b md:border-b-0 md:border-r border-slate-200 flex-col",
                   mobilePane === "chat" && selectedChat ? "hidden md:flex" : "flex"
                 )}
               >
-                {/* Chats / Contacts Tabs */}
                 <div className="px-3 pt-2.5 pb-2 border-b border-slate-200 bg-slate-50 space-y-2">
                   <div className="grid grid-cols-2 gap-1 bg-slate-200/70 p-0.5 rounded-xl text-xs font-semibold">
                     <button
@@ -795,7 +952,6 @@ export const WhatsAppConnectCard: React.FC<WhatsAppConnectCardProps> = ({
                     </button>
                   </div>
 
-                  {/* WhatsApp Web Style Search */}
                   <div className="relative">
                     <Search className="w-3.5 h-3.5 absolute left-2.5 top-1/2 -translate-y-1/2 text-slate-400" />
                     <input
@@ -812,7 +968,7 @@ export const WhatsAppConnectCard: React.FC<WhatsAppConnectCardProps> = ({
                   </div>
                 </div>
 
-                <div className="flex-1 overflow-y-auto max-h-[360px] divide-y divide-slate-100">
+                <div className="flex-1 overflow-y-auto max-h-[460px] divide-y divide-slate-100">
                   {sidebarTab === "chats" ? (
                     filteredChats.length === 0 ? (
                       <div className="p-6 text-center text-xs text-slate-400 space-y-2">
@@ -942,7 +1098,6 @@ export const WhatsAppConnectCard: React.FC<WhatsAppConnectCardProps> = ({
               >
                 {selectedChat ? (
                   <>
-                    {/* Chat Header */}
                     <div className="px-3 sm:px-4 py-2.5 bg-white border-b border-slate-200 flex items-center justify-between gap-2">
                       <div className="flex items-center space-x-1.5 min-w-0">
                         <button
@@ -959,27 +1114,29 @@ export const WhatsAppConnectCard: React.FC<WhatsAppConnectCardProps> = ({
                           className="flex items-center space-x-2.5 sm:space-x-3 text-left hover:bg-slate-50 rounded-xl px-1.5 py-1 transition-colors min-w-0"
                           title="View contact profile"
                         >
-                        <ContactAvatar
-                          profilePicUrl={selectedChat.profilePicUrl}
-                          name={selectedChat.name}
-                          size="sm"
-                        />
-                        <div className="min-w-0">
-                          <div className="flex items-center gap-1.5">
-                            <h5 className="text-xs font-bold text-slate-900 truncate">
-                              {selectedChat.name}
-                            </h5>
-                            {selectedChat.isSavedContact && (
-                              <span className="text-[9px] font-semibold px-1.5 py-0.2 rounded bg-emerald-100 text-emerald-800">
-                                Saved Contact
-                              </span>
-                            )}
+                          <ContactAvatar
+                            profilePicUrl={selectedChat.profilePicUrl}
+                            name={selectedChat.name}
+                            size="sm"
+                          />
+                          <div className="min-w-0">
+                            <div className="flex items-center gap-1.5">
+                              <h5 className="text-xs font-bold text-slate-900 truncate">
+                                {selectedChat.name}
+                              </h5>
+                              {selectedChat.isSavedContact && (
+                                <span className="text-[9px] font-semibold px-1.5 py-0.2 rounded bg-emerald-100 text-emerald-800">
+                                  Saved Contact
+                                </span>
+                              )}
+                            </div>
+                            <p className="text-[11px] font-mono text-slate-500 truncate">
+                              {selectedChat.isSavedContact
+                                ? "Click for profile & number"
+                                : `${selectedChat.phone} • Click for profile`}
+                            </p>
                           </div>
-                          <p className="text-[11px] font-mono text-slate-500 truncate">
-                            {selectedChat.phone} • Click for profile
-                          </p>
-                        </div>
-                      </button>
+                        </button>
                       </div>
 
                       <div className="flex items-center gap-1.5 flex-shrink-0">
@@ -1010,7 +1167,6 @@ export const WhatsAppConnectCard: React.FC<WhatsAppConnectCardProps> = ({
                       </div>
                     </div>
 
-                    {/* Contact Profile Card */}
                     {showProfilePanel && (
                       <div className="bg-white border-b border-slate-200 p-4 flex flex-col sm:flex-row items-center sm:items-start justify-between gap-4 shadow-sm">
                         <div className="flex items-center space-x-4">
@@ -1047,10 +1203,6 @@ export const WhatsAppConnectCard: React.FC<WhatsAppConnectCardProps> = ({
                                   </span>
                                 </p>
                               )}
-                            <p className="text-[11px] text-slate-400">
-                              {selectedChat.messageCount} message
-                              {selectedChat.messageCount > 1 ? "s" : ""} in current session
-                            </p>
                           </div>
                         </div>
 
@@ -1077,75 +1229,77 @@ export const WhatsAppConnectCard: React.FC<WhatsAppConnectCardProps> = ({
                       </div>
                     )}
 
-                    {/* Messages Scroll (Text + Images + Voice Messages) */}
-                    <div className="flex-1 overflow-y-auto max-h-[300px] p-4 space-y-2.5">
-                      {selectedChat.messages.map((m) => (
-                        <div
-                          key={m.id}
-                          className={cn("flex", m.fromMe ? "justify-end" : "justify-start")}
-                        >
+                    <div className="flex-1 overflow-y-auto max-h-[380px] p-4 space-y-2.5">
+                      {selectedChat.messages.length === 0 ? (
+                        <div className="py-12 text-center text-xs text-slate-500">
+                          Start a conversation with <strong>{selectedChat.name}</strong> below.
+                        </div>
+                      ) : (
+                        selectedChat.messages.map((m) => (
                           <div
-                            className={cn(
-                              "max-w-[80%] rounded-2xl px-3.5 py-2 shadow-2xs text-xs space-y-1.5",
-                              m.fromMe
-                                ? "bg-[#d9fdd3] text-slate-900 rounded-tr-xs"
-                                : "bg-white text-slate-900 rounded-tl-xs"
-                            )}
+                            key={m.id}
+                            className={cn("flex", m.fromMe ? "justify-end" : "justify-start")}
                           >
-                            {!m.fromMe && (
-                              <span className="block text-[10px] font-bold text-[#008069]">
-                                {selectedChat.savedName || m.senderName}
-                              </span>
-                            )}
-
-                            {/* Image Message */}
-                            {m.mediaType === "image" && m.hasMedia && (
-                              <a
-                                href={`/api/whatsapp/media?id=${encodeURIComponent(m.id)}`}
-                                target="_blank"
-                                rel="noopener noreferrer"
-                                className="block"
-                              >
-                                {/* eslint-disable-next-line @next/next/no-img-element */}
-                                <img
-                                  src={`/api/whatsapp/media?id=${encodeURIComponent(m.id)}`}
-                                  alt={m.text || "WhatsApp image"}
-                                  className="rounded-xl max-h-56 w-auto object-cover border border-black/10"
-                                />
-                              </a>
-                            )}
-
-                            {/* Voice / Audio Message */}
-                            {m.mediaType === "audio" && m.hasMedia && (
-                              <div className="space-y-1">
-                                <div className="flex items-center space-x-1.5 text-[11px] font-semibold text-[#008069]">
-                                  <Volume2 className="w-3.5 h-3.5" />
-                                  <span>{m.isVoiceNote ? "Voice Message" : "Audio"}</span>
-                                </div>
-                                <audio
-                                  controls
-                                  preload="metadata"
-                                  src={`/api/whatsapp/media?id=${encodeURIComponent(m.id)}`}
-                                  className="h-8 max-w-[240px]"
-                                />
-                              </div>
-                            )}
-
-                            {/* Text or Caption */}
-                            {!(m.mediaType === "audio" && m.hasMedia) &&
-                              !(m.mediaType === "image" && m.hasMedia && m.text === "Photo") && (
-                                <p className="whitespace-pre-wrap break-words">{m.text}</p>
+                            <div
+                              className={cn(
+                                "max-w-[80%] rounded-2xl px-3.5 py-2 shadow-2xs text-xs space-y-1.5",
+                                m.fromMe
+                                  ? "bg-[#d9fdd3] text-slate-900 rounded-tr-xs"
+                                  : "bg-white text-slate-900 rounded-tl-xs"
+                              )}
+                            >
+                              {!m.fromMe && (
+                                <span className="block text-[10px] font-bold text-[#008069]">
+                                  {selectedChat.savedName || m.senderName}
+                                </span>
                               )}
 
-                            <span className="block text-[10px] text-slate-400 text-right">
-                              {new Date(m.timestamp).toLocaleTimeString([], {
-                                hour: "2-digit",
-                                minute: "2-digit",
-                              })}
-                            </span>
+                              {m.mediaType === "image" && m.hasMedia && (
+                                <a
+                                  href={`/api/whatsapp/media?id=${encodeURIComponent(m.id)}&sessionId=${encodeURIComponent(activeSessionId)}`}
+                                  target="_blank"
+                                  rel="noopener noreferrer"
+                                  className="block"
+                                >
+                                  {/* eslint-disable-next-line @next/next/no-img-element */}
+                                  <img
+                                    src={`/api/whatsapp/media?id=${encodeURIComponent(m.id)}&sessionId=${encodeURIComponent(activeSessionId)}`}
+                                    alt={m.text || "WhatsApp image"}
+                                    className="rounded-xl max-h-56 w-auto object-cover border border-black/10"
+                                  />
+                                </a>
+                              )}
+
+                              {m.mediaType === "audio" && m.hasMedia && (
+                                <div className="space-y-1">
+                                  <div className="flex items-center space-x-1.5 text-[11px] font-semibold text-[#008069]">
+                                    <Volume2 className="w-3.5 h-3.5" />
+                                    <span>{m.isVoiceNote ? "Voice Message" : "Audio"}</span>
+                                  </div>
+                                  <audio
+                                    controls
+                                    preload="metadata"
+                                    src={`/api/whatsapp/media?id=${encodeURIComponent(m.id)}&sessionId=${encodeURIComponent(activeSessionId)}`}
+                                    className="h-8 max-w-[240px]"
+                                  />
+                                </div>
+                              )}
+
+                              {!(m.mediaType === "audio" && m.hasMedia) &&
+                                !(m.mediaType === "image" && m.hasMedia && m.text === "Photo") && (
+                                  <p className="whitespace-pre-wrap break-words">{m.text}</p>
+                                )}
+
+                              <span className="block text-[10px] text-slate-400 text-right">
+                                {new Date(m.timestamp).toLocaleTimeString([], {
+                                  hour: "2-digit",
+                                  minute: "2-digit",
+                                })}
+                              </span>
+                            </div>
                           </div>
-                        </div>
-                      ))}
+                        ))
+                      )}
                     </div>
 
                     {/* Reply Bar with Image Upload & Voice Recorder */}
@@ -1192,7 +1346,7 @@ export const WhatsAppConnectCard: React.FC<WhatsAppConnectCardProps> = ({
                             type="button"
                             onClick={() => imageInputRef.current?.click()}
                             disabled={isSending}
-                            title="Send Image (uses text box as optional caption)"
+                            title="Send Image"
                             className="p-2 rounded-xl bg-white hover:bg-slate-50 text-slate-600 hover:text-[#128c7e] border border-slate-200 transition-colors disabled:opacity-50"
                           >
                             <ImageIcon className="w-4 h-4" />
@@ -1242,28 +1396,28 @@ export const WhatsAppConnectCard: React.FC<WhatsAppConnectCardProps> = ({
             </div>
           </>
         ) : (
+          /* Linker QR & Phone Code View (Always ready to link a new WhatsApp account) */
           <div className="flex flex-col lg:flex-row items-center justify-between gap-6">
-            {/* Instructions */}
-            <div className="flex-1 space-y-4">
+            <div className="flex-1 space-y-4 w-full">
               <div>
                 <h4 className="text-lg font-bold text-slate-900">
-                  Use WhatsApp on EnquiryFlow
+                  {sessions.length > 0
+                    ? "Link Another WhatsApp Account"
+                    : "Connect WhatsApp to EnquiryFlow"}
                 </h4>
                 <p className="text-xs text-slate-500 mt-0.5">
-                  Generate a WhatsApp Web QR code and scan it from your phone&apos;s WhatsApp app.
+                  Once scanned, your WhatsApp Inbox opens automatically in a dedicated page.
                 </p>
               </div>
 
               <ol className="space-y-2 text-xs sm:text-sm text-slate-700">
                 <li>
-                  <strong>1.</strong> Click <strong>Generate WhatsApp QR</strong> below.
-                </li>
-                <li>
-                  <strong>2.</strong> Open <strong>WhatsApp</strong> on your phone →{" "}
+                  <strong>1.</strong> Open <strong>WhatsApp</strong> on your phone →{" "}
                   <strong>Menu (⋮) / Settings</strong> → <strong>Linked Devices</strong>.
                 </li>
                 <li>
-                  <strong>3.</strong> Tap <strong>Link a Device</strong> and scan the QR code.
+                  <strong>2.</strong> Tap <strong>Link a Device</strong> and scan the QR code (or
+                  use the phone link code below).
                 </li>
               </ol>
 
@@ -1276,38 +1430,31 @@ export const WhatsAppConnectCard: React.FC<WhatsAppConnectCardProps> = ({
               <div className="flex flex-wrap items-center gap-2">
                 <button
                   type="button"
-                  onClick={handleConnect}
+                  onClick={handleStartNewLinkSlot}
                   disabled={isActionLoading}
                   className="inline-flex items-center space-x-2 px-4 py-2.5 rounded-xl bg-[#128c7e] hover:bg-[#0e7368] text-white text-xs font-bold shadow-sm transition-all disabled:opacity-50"
                 >
                   {isActionLoading || waState.status === "CONNECTING" ? (
                     <>
                       <RefreshCw className="w-4 h-4 animate-spin" />
-                      <span>Connecting to WhatsApp...</span>
+                      <span>Preparing QR...</span>
                     </>
                   ) : (
                     <>
                       <QrCode className="w-4 h-4" />
-                      <span>
-                        {waState.status === "QR_READY"
-                          ? "Refresh WhatsApp QR"
-                          : "Generate WhatsApp QR"}
-                      </span>
+                      <span>Refresh QR Code</span>
                     </>
                   )}
                 </button>
               </div>
 
-              {/* Generate Link Code for Phone (WhatsApp Pairing Code) */}
               <div className="bg-slate-50 border border-slate-200 rounded-2xl p-4 space-y-3">
-                <div className="flex items-center justify-between gap-2">
-                  <div className="flex items-center space-x-2 text-xs font-bold text-slate-800">
-                    <KeyRound className="w-4 h-4 text-[#128c7e]" />
-                    <span>Generate WhatsApp Link Code (for your phone)</span>
-                  </div>
+                <div className="flex items-center space-x-2 text-xs font-bold text-slate-800">
+                  <KeyRound className="w-4 h-4 text-[#128c7e]" />
+                  <span>Generate WhatsApp Link Code (for your phone)</span>
                 </div>
                 <p className="text-[11px] text-slate-500">
-                  WhatsApp generates a pairing code for your phone number. Type your WhatsApp number (e.g.{" "}
+                  Type your WhatsApp number (e.g.{" "}
                   <code className="bg-white px-1 py-0.5 rounded border border-slate-200 font-mono">
                     919876543210
                   </code>
@@ -1382,7 +1529,6 @@ export const WhatsAppConnectCard: React.FC<WhatsAppConnectCardProps> = ({
               </div>
             </div>
 
-            {/* QR Display Box */}
             <div className="w-[264px] h-[264px] bg-slate-50 rounded-2xl border-2 border-slate-200 flex items-center justify-center p-2 flex-shrink-0">
               {waState.status === "QR_READY" && qrImage ? (
                 /* eslint-disable-next-line @next/next/no-img-element */
@@ -1391,15 +1537,10 @@ export const WhatsAppConnectCard: React.FC<WhatsAppConnectCardProps> = ({
                   alt="Scan inside WhatsApp Linked Devices"
                   className="w-[244px] h-[244px] rounded-lg"
                 />
-              ) : isActionLoading || waState.status === "CONNECTING" ? (
+              ) : (
                 <div className="text-center space-y-2 text-slate-400">
                   <RefreshCw className="w-8 h-8 animate-spin mx-auto text-[#128c7e]" />
-                  <p className="text-xs font-medium">Waiting for WhatsApp QR...</p>
-                </div>
-              ) : (
-                <div className="text-center space-y-2 text-slate-400 px-4">
-                  <MessageCircle className="w-10 h-10 mx-auto text-slate-300" />
-                  <p className="text-xs">Click &quot;Generate WhatsApp QR&quot; to connect</p>
+                  <p className="text-xs font-medium">Generating WhatsApp QR...</p>
                 </div>
               )}
             </div>

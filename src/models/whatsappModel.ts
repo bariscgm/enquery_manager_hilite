@@ -59,7 +59,8 @@ interface WhatsAppChatMeta {
   unreadCount?: number;
 }
 
-interface WhatsAppGlobalState {
+interface WhatsAppSessionState {
+  sessionId: string;
   sock: any | null;
   status: WhatsAppConnectionStatus;
   qr: string | null;
@@ -78,47 +79,51 @@ interface WhatsAppGlobalState {
   mediaCache: Map<string, WhatsAppMediaEntry>;
 }
 
+interface WhatsAppManagerGlobal {
+  sessions: Map<string, WhatsAppSessionState>;
+  discovered: boolean;
+}
+
 const globalForWa = globalThis as unknown as {
-  __whatsappState?: WhatsAppGlobalState;
+  __whatsappManager?: WhatsAppManagerGlobal;
 };
 
 const silentLogger = pino({ level: "silent" }) as any;
 
-function getState(): WhatsAppGlobalState {
-  if (!globalForWa.__whatsappState) {
-    globalForWa.__whatsappState = {
-      sock: null,
-      status: process.env.VERCEL ? "SERVERLESS_UNSUPPORTED" : "DISCONNECTED",
-      qr: null,
-      pairingCode: null,
-      pairingPhone: null,
-      phoneNumber: null,
-      pushName: null,
-      lastError: null,
-      connectedAt: null,
-      isInitializing: false,
-      reconnectAttempts: 0,
-      reconnectTimer: null,
-      messages: [],
-      contacts: {},
-      chats: {},
-      mediaCache: new Map(),
-    };
-  }
-  const s = globalForWa.__whatsappState;
-  if (!s.messages) s.messages = [];
-  if (!s.contacts) s.contacts = {};
-  if (!s.chats) s.chats = {};
-  if (!s.mediaCache) s.mediaCache = new Map();
-  return s;
-}
-
-const AUTH_DIR =
+const ROOT_AUTH_DIR =
   process.env.WHATSAPP_AUTH_DIR ||
   path.join(os.homedir(), ".enquiryflow-whatsapp-auth");
-const CONTACTS_FILE = path.join(AUTH_DIR, "contacts.json");
-const CHATS_FILE = path.join(AUTH_DIR, "chats.json");
-const MESSAGES_FILE = path.join(AUTH_DIR, "messages.json");
+
+function sanitizeSessionId(sessionId?: string | null): string {
+  const cleaned = (sessionId || "default").replace(/[^a-zA-Z0-9_-]/g, "");
+  return cleaned || "default";
+}
+
+function getSessionDir(sessionId: string): string {
+  return path.join(ROOT_AUTH_DIR, sanitizeSessionId(sessionId));
+}
+
+function createEmptySession(sessionId: string): WhatsAppSessionState {
+  return {
+    sessionId,
+    sock: null,
+    status: process.env.VERCEL ? "SERVERLESS_UNSUPPORTED" : "DISCONNECTED",
+    qr: null,
+    pairingCode: null,
+    pairingPhone: null,
+    phoneNumber: null,
+    pushName: null,
+    lastError: null,
+    connectedAt: null,
+    isInitializing: false,
+    reconnectAttempts: 0,
+    reconnectTimer: null,
+    messages: [],
+    contacts: {},
+    chats: {},
+    mediaCache: new Map(),
+  };
+}
 
 function loadJsonFile<T>(filePath: string, fallback: T): T {
   if (process.env.VERCEL) return fallback;
@@ -137,8 +142,9 @@ function loadJsonFile<T>(filePath: string, fallback: T): T {
 function saveJsonFile(filePath: string, data: unknown) {
   if (process.env.VERCEL) return;
   try {
-    if (!fs.existsSync(AUTH_DIR)) {
-      fs.mkdirSync(AUTH_DIR, { recursive: true });
+    const dir = path.dirname(filePath);
+    if (!fs.existsSync(dir)) {
+      fs.mkdirSync(dir, { recursive: true });
     }
     fs.writeFileSync(filePath, JSON.stringify(data), "utf8");
   } catch {
@@ -146,18 +152,115 @@ function saveJsonFile(filePath: string, data: unknown) {
   }
 }
 
-function loadSavedContacts(): Record<string, WhatsAppContactCache> {
-  return loadJsonFile<Record<string, WhatsAppContactCache>>(CONTACTS_FILE, {});
+function hasSavedCredentials(sessionId: string): boolean {
+  if (process.env.VERCEL) return false;
+  try {
+    return fs.existsSync(path.join(getSessionDir(sessionId), "creds.json"));
+  } catch {
+    return false;
+  }
 }
 
-function saveContactsToDisk(contacts: Record<string, WhatsAppContactCache>) {
-  saveJsonFile(CONTACTS_FILE, contacts);
+function getManager(): WhatsAppManagerGlobal {
+  if (!globalForWa.__whatsappManager) {
+    globalForWa.__whatsappManager = {
+      sessions: new Map(),
+      discovered: false,
+    };
+  }
+  const mgr = globalForWa.__whatsappManager;
+
+  if (!mgr.discovered && !process.env.VERCEL) {
+    mgr.discovered = true;
+    try {
+      if (fs.existsSync(ROOT_AUTH_DIR)) {
+        // Migrate legacy root creds.json into /default if present
+        const legacyCreds = path.join(ROOT_AUTH_DIR, "creds.json");
+        if (fs.existsSync(legacyCreds)) {
+          const defaultDir = getSessionDir("default");
+          if (!fs.existsSync(defaultDir)) {
+            fs.mkdirSync(defaultDir, { recursive: true });
+          }
+          for (const entry of fs.readdirSync(ROOT_AUTH_DIR, { withFileTypes: true })) {
+            if (entry.isFile()) {
+              const src = path.join(ROOT_AUTH_DIR, entry.name);
+              const dst = path.join(defaultDir, entry.name);
+              if (!fs.existsSync(dst)) {
+                fs.renameSync(src, dst);
+              }
+            }
+          }
+        }
+
+        // Discover all saved session directories
+        for (const entry of fs.readdirSync(ROOT_AUTH_DIR, { withFileTypes: true })) {
+          if (entry.isDirectory()) {
+            const id = sanitizeSessionId(entry.name);
+            if (hasSavedCredentials(id) && !mgr.sessions.has(id)) {
+              mgr.sessions.set(id, createEmptySession(id));
+            }
+          }
+        }
+      }
+    } catch {
+      // ignore discovery errors
+    }
+  }
+
+  return mgr;
 }
 
-function recordChats(rawChats: any[]) {
-  const s = getState();
+function getOrCreateSession(sessionId?: string | null): WhatsAppSessionState {
+  const mgr = getManager();
+  const id = sanitizeSessionId(sessionId);
+  let s = mgr.sessions.get(id);
+  if (!s) {
+    s = createEmptySession(id);
+    mgr.sessions.set(id, s);
+  }
+  return s;
+}
+
+function extractPhoneFromJid(jid?: string | null): string | null {
+  if (!jid) return null;
+  const base = jid.split(":")[0].split("@")[0];
+  return base ? `+${base}` : null;
+}
+
+function recordContacts(s: WhatsAppSessionState, rawContacts: any[]) {
+  const contactsFile = path.join(getSessionDir(s.sessionId), "contacts.json");
+  if (Object.keys(s.contacts).length === 0) {
+    Object.assign(s.contacts, loadJsonFile<Record<string, WhatsAppContactCache>>(contactsFile, {}));
+  }
+  let changed = false;
+  for (const c of rawContacts || []) {
+    const jid: string | undefined = c?.id;
+    if (!jid || !jid.endsWith("@s.whatsapp.net")) continue;
+    const prev = s.contacts[jid] || {};
+    const next: WhatsAppContactCache = {
+      ...prev,
+      ...(c.name ? { name: c.name } : {}),
+      ...(c.notify ? { notify: c.notify } : {}),
+      ...(c.verifiedName ? { verifiedName: c.verifiedName } : {}),
+    };
+    if (
+      next.name !== prev.name ||
+      next.notify !== prev.notify ||
+      next.verifiedName !== prev.verifiedName
+    ) {
+      s.contacts[jid] = next;
+      changed = true;
+    }
+  }
+  if (changed) {
+    saveJsonFile(contactsFile, s.contacts);
+  }
+}
+
+function recordChats(s: WhatsAppSessionState, rawChats: any[]) {
+  const chatsFile = path.join(getSessionDir(s.sessionId), "chats.json");
   if (Object.keys(s.chats).length === 0) {
-    Object.assign(s.chats, loadJsonFile<Record<string, WhatsAppChatMeta>>(CHATS_FILE, {}));
+    Object.assign(s.chats, loadJsonFile<Record<string, WhatsAppChatMeta>>(chatsFile, {}));
   }
   let changed = false;
   for (const c of rawChats || []) {
@@ -182,57 +285,11 @@ function recordChats(rawChats: any[]) {
     }
   }
   if (changed) {
-    saveJsonFile(CHATS_FILE, s.chats);
+    saveJsonFile(chatsFile, s.chats);
   }
 }
 
-function hasSavedCredentials(): boolean {
-  if (process.env.VERCEL) return false;
-  try {
-    return fs.existsSync(path.join(AUTH_DIR, "creds.json"));
-  } catch {
-    return false;
-  }
-}
-
-function extractPhoneFromJid(jid?: string | null): string | null {
-  if (!jid) return null;
-  const base = jid.split(":")[0].split("@")[0];
-  return base ? `+${base}` : null;
-}
-
-function recordContacts(rawContacts: any[]) {
-  const s = getState();
-  if (Object.keys(s.contacts).length === 0) {
-    Object.assign(s.contacts, loadSavedContacts());
-  }
-  let changed = false;
-  for (const c of rawContacts || []) {
-    const jid: string | undefined = c?.id;
-    if (!jid || !jid.endsWith("@s.whatsapp.net")) continue;
-    const prev = s.contacts[jid] || {};
-    const next: WhatsAppContactCache = {
-      ...prev,
-      ...(c.name ? { name: c.name } : {}),
-      ...(c.notify ? { notify: c.notify } : {}),
-      ...(c.verifiedName ? { verifiedName: c.verifiedName } : {}),
-    };
-    if (
-      next.name !== prev.name ||
-      next.notify !== prev.notify ||
-      next.verifiedName !== prev.verifiedName
-    ) {
-      s.contacts[jid] = next;
-      changed = true;
-    }
-  }
-  if (changed) {
-    saveContactsToDisk(s.contacts);
-  }
-}
-
-function storeMedia(id: string, buffer: Buffer, mimeType: string) {
-  const s = getState();
+function storeMedia(s: WhatsAppSessionState, id: string, buffer: Buffer, mimeType: string) {
   s.mediaCache.set(id, { buffer, mimeType });
   if (s.mediaCache.size > 100) {
     const oldestKey = s.mediaCache.keys().next().value;
@@ -314,10 +371,15 @@ function extractMessageDetails(message: any): {
   return { text: "", mediaType: null, mediaMimeType: null, isVoiceNote: false };
 }
 
-async function recordMessages(rawMessages: any[], sock?: any, downloadMediaFn?: any) {
-  const s = getState();
+async function recordMessages(
+  s: WhatsAppSessionState,
+  rawMessages: any[],
+  sock?: any,
+  downloadMediaFn?: any
+) {
+  const messagesFile = path.join(getSessionDir(s.sessionId), "messages.json");
   if (s.messages.length === 0) {
-    s.messages = loadJsonFile<WhatsAppChatMessage[]>(MESSAGES_FILE, []);
+    s.messages = loadJsonFile<WhatsAppChatMessage[]>(messagesFile, []);
   }
   const seen = new Set(s.messages.map((m) => m.id));
   let added = false;
@@ -356,7 +418,6 @@ async function recordMessages(rawMessages: any[], sock?: any, downloadMediaFn?: 
     s.messages.push(entry);
     added = true;
 
-    // Download incoming/outgoing image or voice media in the background
     if (details.mediaType && downloadMediaFn && sock) {
       downloadMediaFn(
         msg,
@@ -370,6 +431,7 @@ async function recordMessages(rawMessages: any[], sock?: any, downloadMediaFn?: 
         .then((buf: Buffer) => {
           if (buf && buf.length > 0) {
             storeMedia(
+              s,
               id,
               buf,
               details.mediaMimeType ||
@@ -379,7 +441,7 @@ async function recordMessages(rawMessages: any[], sock?: any, downloadMediaFn?: 
           }
         })
         .catch(() => {
-          // Media might have expired on older history messages
+          // ignore expired media
         });
     }
   }
@@ -388,12 +450,11 @@ async function recordMessages(rawMessages: any[], sock?: any, downloadMediaFn?: 
     s.messages = s.messages.slice(-3000);
   }
   if (added) {
-    saveJsonFile(MESSAGES_FILE, s.messages);
+    saveJsonFile(messagesFile, s.messages);
   }
 }
 
-function scheduleReconnect() {
-  const s = getState();
+function scheduleReconnect(s: WhatsAppSessionState) {
   if (process.env.VERCEL || s.reconnectTimer || s.isInitializing) return;
 
   const delayMs = Math.min(20000, 1500 * Math.pow(2, s.reconnectAttempts));
@@ -402,99 +463,101 @@ function scheduleReconnect() {
 
   s.reconnectTimer = setTimeout(() => {
     s.reconnectTimer = null;
-    WhatsAppModel.connect().catch(() => {});
+    WhatsAppModel.connect(s.sessionId).catch(() => {});
   }, delayMs);
 }
 
-export const WhatsAppModel = {
-  getStatus() {
-    const s = getState();
+function formatSessionStatus(s: WhatsAppSessionState) {
+  return {
+    sessionId: s.sessionId,
+    status: s.status,
+    qr: s.qr,
+    pairingCode: s.pairingCode || null,
+    pairingPhone: s.pairingPhone || null,
+    phoneNumber: s.phoneNumber,
+    pushName: s.pushName,
+    lastError: s.lastError,
+    connectedAt: s.connectedAt,
+    isServerless: Boolean(process.env.VERCEL),
+  };
+}
 
-    // Auto-restore saved session on server restart
+export const WhatsAppModel = {
+  listSessions() {
+    const mgr = getManager();
+    for (const s of mgr.sessions.values()) {
+      if (
+        !process.env.VERCEL &&
+        s.status === "DISCONNECTED" &&
+        !s.isInitializing &&
+        !s.reconnectTimer &&
+        hasSavedCredentials(s.sessionId)
+      ) {
+        this.connect(s.sessionId).catch(() => {});
+      }
+    }
+
+    return Array.from(mgr.sessions.values())
+      .filter((s) => s.status === "CONNECTED" || hasSavedCredentials(s.sessionId))
+      .map((s) => ({
+        sessionId: s.sessionId,
+        status: s.status,
+        phoneNumber: s.phoneNumber,
+        pushName: s.pushName,
+        connectedAt: s.connectedAt,
+        chatCount: Object.keys(s.chats).length,
+      }));
+  },
+
+  createNewSessionId(): string {
+    const id = `wa_${Date.now().toString(36)}`;
+    getOrCreateSession(id);
+    return id;
+  },
+
+  resolveDefaultSessionId(): string {
+    const mgr = getManager();
+    for (const s of mgr.sessions.values()) {
+      if (s.status === "CONNECTED") return s.sessionId;
+    }
+    const first = mgr.sessions.keys().next().value;
+    return first || "default";
+  },
+
+  getStatus(sessionId?: string | null) {
+    const targetId = sessionId ? sanitizeSessionId(sessionId) : this.resolveDefaultSessionId();
+    const s = getOrCreateSession(targetId);
+
     if (
       !process.env.VERCEL &&
       s.status === "DISCONNECTED" &&
       !s.isInitializing &&
       !s.reconnectTimer &&
-      hasSavedCredentials()
+      hasSavedCredentials(s.sessionId)
     ) {
-      this.connect().catch(() => {});
+      this.connect(s.sessionId).catch(() => {});
     }
 
-    return {
-      status: s.status,
-      qr: s.qr,
-      pairingCode: s.pairingCode || null,
-      pairingPhone: s.pairingPhone || null,
-      phoneNumber: s.phoneNumber,
-      pushName: s.pushName,
-      lastError: s.lastError,
-      connectedAt: s.connectedAt,
-      isServerless: Boolean(process.env.VERCEL),
-    };
+    return formatSessionStatus(s);
   },
 
-  async requestPairingCode(phoneNumber: string) {
-    const s = getState();
-
-    if (process.env.VERCEL) {
-      s.status = "SERVERLESS_UNSUPPORTED";
-      s.lastError =
-        "WhatsApp Web requires a persistent Node.js server and cannot run on Vercel Serverless.";
-      return this.getStatus();
-    }
-
-    const digits = phoneNumber.replace(/[^0-9]/g, "");
-    if (digits.length < 8) {
-      throw new Error("Enter a valid phone number with country code (e.g. 919876543210).");
-    }
-
-    if (s.status === "CONNECTED" && s.sock) {
-      return this.getStatus();
-    }
-
-    // Ensure an unregistered socket is initialized and ready for pairing code
-    if (!s.sock) {
-      await this.connect();
-    }
-
-    if (!s.sock) {
-      throw new Error(s.lastError || "Unable to initialize WhatsApp socket.");
-    }
-
-    if (s.sock.authState?.creds?.registered) {
-      throw new Error("Session already has registered credentials. Click Disconnect first.");
-    }
-
-    const rawCode: string = await s.sock.requestPairingCode(digits);
-    const cleaned = String(rawCode || "").replace(/[^A-Za-z0-9]/g, "").toUpperCase();
-    const formatted =
-      cleaned.length === 8 ? `${cleaned.slice(0, 4)}-${cleaned.slice(4)}` : cleaned;
-
-    s.pairingCode = formatted;
-    s.pairingPhone = `+${digits}`;
-    s.status = "QR_READY";
-    s.lastError = null;
-
-    return this.getStatus();
-  },
-
-  async connect() {
-    const s = getState();
+  async connect(sessionId?: string | null) {
+    const targetId = sessionId ? sanitizeSessionId(sessionId) : this.resolveDefaultSessionId();
+    const s = getOrCreateSession(targetId);
 
     if (process.env.VERCEL) {
       s.status = "SERVERLESS_UNSUPPORTED";
       s.lastError =
         "WhatsApp Web requires a persistent Node.js server (local npm start/dev, Railway, Render, or VPS) and cannot keep WebSockets open on Vercel Serverless.";
-      return this.getStatus();
+      return formatSessionStatus(s);
     }
 
     if (s.status === "CONNECTED" && s.sock) {
-      return this.getStatus();
+      return formatSessionStatus(s);
     }
 
     if (s.isInitializing) {
-      return this.getStatus();
+      return formatSessionStatus(s);
     }
 
     if (s.reconnectTimer) {
@@ -505,6 +568,8 @@ export const WhatsAppModel = {
     s.isInitializing = true;
     s.status = "CONNECTING";
     s.lastError = null;
+
+    const authDir = getSessionDir(s.sessionId);
 
     try {
       const baileys = await import("@whiskeysockets/baileys");
@@ -517,11 +582,11 @@ export const WhatsAppModel = {
         downloadMediaMessage,
       } = baileys;
 
-      if (!fs.existsSync(AUTH_DIR)) {
-        fs.mkdirSync(AUTH_DIR, { recursive: true });
+      if (!fs.existsSync(authDir)) {
+        fs.mkdirSync(authDir, { recursive: true });
       }
 
-      const { state, saveCreds } = await useMultiFileAuthState(AUTH_DIR);
+      const { state, saveCreds } = await useMultiFileAuthState(authDir);
       const { version } = await fetchLatestBaileysVersion();
 
       if (s.sock) {
@@ -552,24 +617,24 @@ export const WhatsAppModel = {
       sock.ev.on("creds.update", saveCreds);
 
       sock.ev.on("chats.upsert", (chats: any[]) => {
-        recordChats(chats);
+        recordChats(s, chats);
       });
 
       sock.ev.on("chats.update", (updates: any[]) => {
-        recordChats(updates);
+        recordChats(s, updates);
       });
 
       sock.ev.on("contacts.upsert", (contacts: any[]) => {
-        recordContacts(contacts);
+        recordContacts(s, contacts);
       });
 
       sock.ev.on("contacts.update", (updates: any[]) => {
-        recordContacts(updates);
+        recordContacts(s, updates);
       });
 
       sock.ev.on("messages.upsert", (payload: { messages?: any[] }) => {
         if (payload?.messages?.length) {
-          recordMessages(payload.messages, sock, downloadMediaMessage);
+          recordMessages(s, payload.messages, sock, downloadMediaMessage);
         }
       });
 
@@ -577,13 +642,13 @@ export const WhatsAppModel = {
         "messaging-history.set",
         (payload: { chats?: any[]; messages?: any[]; contacts?: any[] }) => {
           if (payload?.chats?.length) {
-            recordChats(payload.chats);
+            recordChats(s, payload.chats);
           }
           if (payload?.contacts?.length) {
-            recordContacts(payload.contacts);
+            recordContacts(s, payload.contacts);
           }
           if (payload?.messages?.length) {
-            recordMessages(payload.messages, sock, downloadMediaMessage);
+            recordMessages(s, payload.messages, sock, downloadMediaMessage);
           }
         }
       );
@@ -637,15 +702,14 @@ export const WhatsAppModel = {
             if (!shouldReconnect) {
               s.status = "DISCONNECTED";
               s.reconnectAttempts = 0;
-              if (fs.existsSync(AUTH_DIR)) {
-                fs.rmSync(AUTH_DIR, { recursive: true, force: true });
+              if (fs.existsSync(authDir)) {
+                fs.rmSync(authDir, { recursive: true, force: true });
               }
               clearTimeout(timeout);
               finish();
             } else {
-              // Automatically reconnect on all transient disconnects
               s.isInitializing = false;
-              scheduleReconnect();
+              scheduleReconnect(s);
               clearTimeout(timeout);
               finish();
             }
@@ -659,11 +723,59 @@ export const WhatsAppModel = {
       s.isInitializing = false;
     }
 
-    return this.getStatus();
+    return formatSessionStatus(s);
   },
 
-  async disconnect() {
-    const s = getState();
+  async requestPairingCode(phoneNumber: string, sessionId?: string | null) {
+    const targetId = sessionId ? sanitizeSessionId(sessionId) : this.resolveDefaultSessionId();
+    const s = getOrCreateSession(targetId);
+
+    if (process.env.VERCEL) {
+      s.status = "SERVERLESS_UNSUPPORTED";
+      s.lastError =
+        "WhatsApp Web requires a persistent Node.js server and cannot run on Vercel Serverless.";
+      return formatSessionStatus(s);
+    }
+
+    const digits = phoneNumber.replace(/[^0-9]/g, "");
+    if (digits.length < 8) {
+      throw new Error("Enter a valid phone number with country code (e.g. 919876543210).");
+    }
+
+    if (s.status === "CONNECTED" && s.sock) {
+      return formatSessionStatus(s);
+    }
+
+    if (!s.sock) {
+      await this.connect(s.sessionId);
+    }
+
+    if (!s.sock) {
+      throw new Error(s.lastError || "Unable to initialize WhatsApp socket.");
+    }
+
+    if (s.sock.authState?.creds?.registered) {
+      throw new Error("This session is already linked. Start a new link session.");
+    }
+
+    const rawCode: string = await s.sock.requestPairingCode(digits);
+    const cleaned = String(rawCode || "").replace(/[^A-Za-z0-9]/g, "").toUpperCase();
+    const formatted =
+      cleaned.length === 8 ? `${cleaned.slice(0, 4)}-${cleaned.slice(4)}` : cleaned;
+
+    s.pairingCode = formatted;
+    s.pairingPhone = `+${digits}`;
+    s.status = "QR_READY";
+    s.lastError = null;
+
+    return formatSessionStatus(s);
+  },
+
+  async disconnect(sessionId?: string | null) {
+    const targetId = sessionId ? sanitizeSessionId(sessionId) : this.resolveDefaultSessionId();
+    const mgr = getManager();
+    const s = getOrCreateSession(targetId);
+
     if (s.reconnectTimer) {
       clearTimeout(s.reconnectTimer);
       s.reconnectTimer = null;
@@ -681,36 +793,36 @@ export const WhatsAppModel = {
       s.sock = null;
     }
 
-    if (!process.env.VERCEL && fs.existsSync(AUTH_DIR)) {
-      fs.rmSync(AUTH_DIR, { recursive: true, force: true });
+    const authDir = getSessionDir(s.sessionId);
+    if (!process.env.VERCEL && fs.existsSync(authDir)) {
+      fs.rmSync(authDir, { recursive: true, force: true });
     }
 
-    s.status = process.env.VERCEL ? "SERVERLESS_UNSUPPORTED" : "DISCONNECTED";
-    s.qr = null;
-    s.pairingCode = null;
-    s.pairingPhone = null;
-    s.phoneNumber = null;
-    s.pushName = null;
-    s.connectedAt = null;
-    s.lastError = null;
-    s.isInitializing = false;
-    s.reconnectAttempts = 0;
-    s.messages = [];
-    s.contacts = {};
-    s.chats = {};
-    s.mediaCache.clear();
+    mgr.sessions.delete(s.sessionId);
 
-    return this.getStatus();
+    return formatSessionStatus(createEmptySession(s.sessionId));
   },
 
-  getMedia(id: string): WhatsAppMediaEntry | null {
-    return getState().mediaCache.get(id) || null;
+  getMedia(id: string, sessionId?: string | null): WhatsAppMediaEntry | null {
+    const mgr = getManager();
+    if (sessionId) {
+      const s = mgr.sessions.get(sanitizeSessionId(sessionId));
+      return s?.mediaCache.get(id) || null;
+    }
+    for (const s of mgr.sessions.values()) {
+      const hit = s.mediaCache.get(id);
+      if (hit) return hit;
+    }
+    return null;
   },
 
-  async getContacts(query?: string) {
-    const s = getState();
+  async getContacts(query?: string, sessionId?: string | null) {
+    const targetId = sessionId ? sanitizeSessionId(sessionId) : this.resolveDefaultSessionId();
+    const s = getOrCreateSession(targetId);
+    const contactsFile = path.join(getSessionDir(s.sessionId), "contacts.json");
+
     if (Object.keys(s.contacts).length === 0) {
-      Object.assign(s.contacts, loadSavedContacts());
+      Object.assign(s.contacts, loadJsonFile<Record<string, WhatsAppContactCache>>(contactsFile, {}));
     }
 
     const q = query?.trim().toLowerCase() || "";
@@ -747,20 +859,29 @@ export const WhatsAppModel = {
     return list;
   },
 
-  async getInbox(): Promise<WhatsAppInboxChat[]> {
-    const s = getState();
+  async getInbox(sessionId?: string | null): Promise<WhatsAppInboxChat[]> {
+    const targetId = sessionId ? sanitizeSessionId(sessionId) : this.resolveDefaultSessionId();
+    const s = getOrCreateSession(targetId);
+    const dir = getSessionDir(s.sessionId);
+
     if (Object.keys(s.contacts).length === 0) {
-      Object.assign(s.contacts, loadSavedContacts());
+      Object.assign(
+        s.contacts,
+        loadJsonFile<Record<string, WhatsAppContactCache>>(path.join(dir, "contacts.json"), {})
+      );
     }
     if (Object.keys(s.chats).length === 0) {
-      Object.assign(s.chats, loadJsonFile<Record<string, WhatsAppChatMeta>>(CHATS_FILE, {}));
+      Object.assign(
+        s.chats,
+        loadJsonFile<Record<string, WhatsAppChatMeta>>(path.join(dir, "chats.json"), {})
+      );
     }
     if (s.messages.length === 0) {
-      s.messages = loadJsonFile<WhatsAppChatMessage[]>(MESSAGES_FILE, []);
+      s.messages = loadJsonFile<WhatsAppChatMessage[]>(path.join(dir, "messages.json"), []);
     }
+
     const byChat = new Map<string, WhatsAppInboxChat>();
 
-    // Seed with all synced WhatsApp chats (including chats whose older messages weren't loaded yet)
     for (const meta of Object.values(s.chats)) {
       const contact = s.contacts[meta.id];
       const phone = extractPhoneFromJid(meta.id) || meta.id;
@@ -859,8 +980,10 @@ export const WhatsAppModel = {
     return chats;
   },
 
-  async sendMessage(phone: string, text: string) {
-    const s = getState();
+  async sendMessage(phone: string, text: string, sessionId?: string | null) {
+    const targetId = sessionId ? sanitizeSessionId(sessionId) : this.resolveDefaultSessionId();
+    const s = getOrCreateSession(targetId);
+
     if (s.status !== "CONNECTED" || !s.sock) {
       throw new Error("WhatsApp is not connected. Scan the QR code first.");
     }
@@ -891,7 +1014,7 @@ export const WhatsAppModel = {
     if (s.messages.length > 3000) {
       s.messages = s.messages.slice(-3000);
     }
-    saveJsonFile(MESSAGES_FILE, s.messages);
+    saveJsonFile(path.join(getSessionDir(s.sessionId), "messages.json"), s.messages);
 
     return {
       messageId,
@@ -907,9 +1030,12 @@ export const WhatsAppModel = {
       mediaType: "image" | "audio";
       caption?: string;
       ptt?: boolean;
-    }
+    },
+    sessionId?: string | null
   ) {
-    const s = getState();
+    const targetId = sessionId ? sanitizeSessionId(sessionId) : this.resolveDefaultSessionId();
+    const s = getOrCreateSession(targetId);
+
     if (s.status !== "CONNECTED" || !s.sock) {
       throw new Error("WhatsApp is not connected. Scan the QR code first.");
     }
@@ -936,7 +1062,7 @@ export const WhatsAppModel = {
     const sent = await s.sock.sendMessage(jid, payload);
     const messageId = sent?.key?.id || `out-media-${Date.now()}`;
 
-    storeMedia(messageId, options.buffer, options.mimeType);
+    storeMedia(s, messageId, options.buffer, options.mimeType);
 
     s.messages.push({
       id: messageId,
@@ -960,7 +1086,7 @@ export const WhatsAppModel = {
     if (s.messages.length > 3000) {
       s.messages = s.messages.slice(-3000);
     }
-    saveJsonFile(MESSAGES_FILE, s.messages);
+    saveJsonFile(path.join(getSessionDir(s.sessionId), "messages.json"), s.messages);
 
     return {
       messageId,

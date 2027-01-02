@@ -78,6 +78,16 @@ export default function DashboardPage() {
   }, []);
 
   useEffect(() => {
+    const params = new URLSearchParams(window.location.search);
+    const tabParam = params.get("tab");
+    if (
+      tabParam === "kanban" ||
+      tabParam === "table" ||
+      tabParam === "categories" ||
+      tabParam === "devices"
+    ) {
+      setActiveTab(tabParam);
+    }
     fetchData();
   }, [fetchData]);
 

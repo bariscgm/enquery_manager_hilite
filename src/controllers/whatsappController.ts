@@ -27,41 +27,59 @@ async function getEnquiryNameMap(): Promise<Map<string, string>> {
 }
 
 export const WhatsAppController = {
-  async getStatus() {
+  async getStatus(sessionId?: string | null) {
+    const sessions = WhatsAppModel.listSessions();
+    const data = WhatsAppModel.getStatus(sessionId);
     return {
       success: true,
-      data: WhatsAppModel.getStatus(),
+      data: {
+        ...data,
+        sessions,
+      },
     };
   },
 
-  async connect() {
-    const status = await WhatsAppModel.connect();
+  async connect(sessionId?: string | null, createNew?: boolean) {
+    const targetId = createNew ? WhatsAppModel.createNewSessionId() : sessionId;
+    const status = await WhatsAppModel.connect(targetId);
     return {
       success: status.status !== "ERROR",
-      data: status,
+      data: {
+        ...status,
+        sessions: WhatsAppModel.listSessions(),
+      },
       ...(status.lastError && status.status === "ERROR" ? { error: status.lastError } : {}),
     };
   },
 
-  async requestPairingCode(body: { phone?: string }) {
+  async requestPairingCode(body: { phone?: string; sessionId?: string }) {
     if (!body.phone?.trim()) {
       return { success: false, error: "Phone number with country code is required", status: 400 };
     }
-    const status = await WhatsAppModel.requestPairingCode(body.phone);
-    return { success: true, data: status };
-  },
-
-  async disconnect() {
-    const status = await WhatsAppModel.disconnect();
+    const status = await WhatsAppModel.requestPairingCode(body.phone, body.sessionId);
     return {
       success: true,
-      data: status,
+      data: {
+        ...status,
+        sessions: WhatsAppModel.listSessions(),
+      },
     };
   },
 
-  async getInbox() {
+  async disconnect(sessionId?: string | null) {
+    const status = await WhatsAppModel.disconnect(sessionId);
+    return {
+      success: true,
+      data: {
+        ...status,
+        sessions: WhatsAppModel.listSessions(),
+      },
+    };
+  },
+
+  async getInbox(sessionId?: string | null) {
     const [chats, enquiryNames] = await Promise.all([
-      WhatsAppModel.getInbox(),
+      WhatsAppModel.getInbox(sessionId),
       getEnquiryNameMap(),
     ]);
 
@@ -80,15 +98,15 @@ export const WhatsAppController = {
     return {
       success: true,
       data: {
-        status: WhatsAppModel.getStatus().status,
+        status: WhatsAppModel.getStatus(sessionId).status,
         chats: enriched,
       },
     };
   },
 
-  async getContacts(query?: string) {
+  async getContacts(query?: string, sessionId?: string | null) {
     const [contacts, enquiryNames] = await Promise.all([
-      WhatsAppModel.getContacts(query),
+      WhatsAppModel.getContacts(query, sessionId),
       getEnquiryNameMap(),
     ]);
 
@@ -110,12 +128,12 @@ export const WhatsAppController = {
     };
   },
 
-  getMedia(id: string) {
+  getMedia(id: string, sessionId?: string | null) {
     if (!id) return null;
-    return WhatsAppModel.getMedia(id);
+    return WhatsAppModel.getMedia(id, sessionId);
   },
 
-  async sendMessage(body: { phone?: string; text?: string }) {
+  async sendMessage(body: { phone?: string; text?: string; sessionId?: string }) {
     if (!body.phone?.trim()) {
       return { success: false, error: "Phone number is required", status: 400 };
     }
@@ -123,7 +141,7 @@ export const WhatsAppController = {
       return { success: false, error: "Message text is required", status: 400 };
     }
 
-    const res = await WhatsAppModel.sendMessage(body.phone, body.text.trim());
+    const res = await WhatsAppModel.sendMessage(body.phone, body.text.trim(), body.sessionId);
     return { success: true, data: res };
   },
 
@@ -134,6 +152,7 @@ export const WhatsAppController = {
     mediaType: "image" | "audio";
     caption?: string;
     ptt?: boolean;
+    sessionId?: string;
   }) {
     if (!params.phone?.trim()) {
       return { success: false, error: "Phone number is required", status: 400 };
@@ -142,13 +161,17 @@ export const WhatsAppController = {
       return { success: false, error: "Media file is empty", status: 400 };
     }
 
-    const res = await WhatsAppModel.sendMedia(params.phone, {
-      buffer: params.buffer,
-      mimeType: params.mimeType,
-      mediaType: params.mediaType,
-      caption: params.caption,
-      ptt: params.ptt,
-    });
+    const res = await WhatsAppModel.sendMedia(
+      params.phone,
+      {
+        buffer: params.buffer,
+        mimeType: params.mimeType,
+        mediaType: params.mediaType,
+        caption: params.caption,
+        ptt: params.ptt,
+      },
+      params.sessionId
+    );
 
     return { success: true, data: res };
   },
