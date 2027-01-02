@@ -102,6 +102,33 @@ function getState(): WhatsAppGlobalState {
 const AUTH_DIR =
   process.env.WHATSAPP_AUTH_DIR ||
   path.join(os.homedir(), ".enquiryflow-whatsapp-auth");
+const CONTACTS_FILE = path.join(AUTH_DIR, "contacts.json");
+
+function loadSavedContacts(): Record<string, WhatsAppContactCache> {
+  if (process.env.VERCEL) return {};
+  try {
+    if (fs.existsSync(CONTACTS_FILE)) {
+      const raw = fs.readFileSync(CONTACTS_FILE, "utf8");
+      const parsed = JSON.parse(raw);
+      if (parsed && typeof parsed === "object") return parsed;
+    }
+  } catch {
+    // ignore corrupt contacts cache
+  }
+  return {};
+}
+
+function saveContactsToDisk(contacts: Record<string, WhatsAppContactCache>) {
+  if (process.env.VERCEL) return;
+  try {
+    if (!fs.existsSync(AUTH_DIR)) {
+      fs.mkdirSync(AUTH_DIR, { recursive: true });
+    }
+    fs.writeFileSync(CONTACTS_FILE, JSON.stringify(contacts), "utf8");
+  } catch {
+    // ignore disk write issues
+  }
+}
 
 function hasSavedCredentials(): boolean {
   if (process.env.VERCEL) return false;
@@ -120,16 +147,31 @@ function extractPhoneFromJid(jid?: string | null): string | null {
 
 function recordContacts(rawContacts: any[]) {
   const s = getState();
+  if (Object.keys(s.contacts).length === 0) {
+    Object.assign(s.contacts, loadSavedContacts());
+  }
+  let changed = false;
   for (const c of rawContacts || []) {
     const jid: string | undefined = c?.id;
-    if (!jid) continue;
+    if (!jid || !jid.endsWith("@s.whatsapp.net")) continue;
     const prev = s.contacts[jid] || {};
-    s.contacts[jid] = {
+    const next: WhatsAppContactCache = {
       ...prev,
       ...(c.name ? { name: c.name } : {}),
       ...(c.notify ? { notify: c.notify } : {}),
       ...(c.verifiedName ? { verifiedName: c.verifiedName } : {}),
     };
+    if (
+      next.name !== prev.name ||
+      next.notify !== prev.notify ||
+      next.verifiedName !== prev.verifiedName
+    ) {
+      s.contacts[jid] = next;
+      changed = true;
+    }
+  }
+  if (changed) {
+    saveContactsToDisk(s.contacts);
   }
 }
 
@@ -538,8 +580,51 @@ export const WhatsAppModel = {
     return getState().mediaCache.get(id) || null;
   },
 
+  async getContacts(query?: string) {
+    const s = getState();
+    if (Object.keys(s.contacts).length === 0) {
+      Object.assign(s.contacts, loadSavedContacts());
+    }
+
+    const q = query?.trim().toLowerCase() || "";
+    const list = Object.entries(s.contacts)
+      .filter(([jid]) => jid.endsWith("@s.whatsapp.net"))
+      .map(([jid, c]) => {
+        const phone = extractPhoneFromJid(jid) || jid;
+        const savedName = c.name || null;
+        const pushName = c.verifiedName || c.notify || null;
+        const name = savedName || pushName || phone;
+        return {
+          chatJid: jid,
+          name,
+          savedName,
+          pushName,
+          isSavedContact: Boolean(savedName),
+          profilePicUrl: c.profilePicUrl ?? null,
+          phone,
+        };
+      })
+      .filter((c) => {
+        if (!q) return true;
+        return (
+          c.name.toLowerCase().includes(q) ||
+          c.phone.toLowerCase().includes(q) ||
+          (c.pushName?.toLowerCase().includes(q) ?? false)
+        );
+      })
+      .sort((a, b) => {
+        if (a.isSavedContact !== b.isSavedContact) return a.isSavedContact ? -1 : 1;
+        return a.name.localeCompare(b.name);
+      });
+
+    return list;
+  },
+
   async getInbox(): Promise<WhatsAppInboxChat[]> {
     const s = getState();
+    if (Object.keys(s.contacts).length === 0) {
+      Object.assign(s.contacts, loadSavedContacts());
+    }
     const byChat = new Map<string, WhatsAppInboxChat>();
 
     for (const msg of s.messages) {

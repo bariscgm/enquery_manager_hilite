@@ -21,6 +21,8 @@ import {
   Square,
   Volume2,
   ArrowLeft,
+  Search,
+  Users,
 } from "lucide-react";
 import { cn } from "@/lib/utils";
 
@@ -68,6 +70,16 @@ interface WhatsAppInboxChat {
   lastTimestamp: number;
   messageCount: number;
   messages: WhatsAppMessageItem[];
+}
+
+interface WhatsAppContactItem {
+  chatJid: string;
+  name: string;
+  savedName: string | null;
+  pushName: string | null;
+  isSavedContact: boolean;
+  profilePicUrl: string | null;
+  phone: string;
 }
 
 export interface WhatsAppLeadPrefill {
@@ -147,8 +159,13 @@ export const WhatsAppConnectCard: React.FC<WhatsAppConnectCardProps> = ({
   const [qrImage, setQrImage] = useState<string>("");
   const [isActionLoading, setIsActionLoading] = useState(false);
 
-  // Inbox state
+  // Inbox & Contacts state
   const [chats, setChats] = useState<WhatsAppInboxChat[]>([]);
+  const [contacts, setContacts] = useState<WhatsAppContactItem[]>([]);
+  const [sidebarTab, setSidebarTab] = useState<"chats" | "contacts">("chats");
+  const [searchQuery, setSearchQuery] = useState("");
+  const [activeContactFallback, setActiveContactFallback] =
+    useState<WhatsAppContactItem | null>(null);
   const [selectedChatJid, setSelectedChatJid] = useState<string>("");
   const [mobilePane, setMobilePane] = useState<"list" | "chat">("list");
   const [showProfilePanel, setShowProfilePanel] = useState(false);
@@ -190,22 +207,34 @@ export const WhatsAppConnectCard: React.FC<WhatsAppConnectCardProps> = ({
     }
   }, []);
 
+  const fetchContacts = useCallback(async () => {
+    try {
+      const res = await fetch("/api/whatsapp/contacts");
+      const json = await res.json();
+      if (json.success && Array.isArray(json.data)) {
+        setContacts(json.data);
+      }
+    } catch {
+      // ignore transient errors
+    }
+  }, []);
+
   const fetchInbox = useCallback(async () => {
     try {
-      const res = await fetch("/api/whatsapp/inbox");
-      const json = await res.json();
+      const [inboxRes] = await Promise.all([fetch("/api/whatsapp/inbox"), fetchContacts()]);
+      const json = await inboxRes.json();
       if (json.success && json.data?.chats) {
         const list: WhatsAppInboxChat[] = json.data.chats;
         setChats(list);
         setSelectedChatJid((prev) => {
           if (prev && list.some((c) => c.chatJid === prev)) return prev;
-          return list[0]?.chatJid || "";
+          return prev || list[0]?.chatJid || "";
         });
       }
     } catch {
       // ignore transient polling errors
     }
-  }, []);
+  }, [fetchContacts]);
 
   const fetchStatus = useCallback(async () => {
     try {
@@ -284,7 +313,37 @@ export const WhatsAppConnectCard: React.FC<WhatsAppConnectCardProps> = ({
     }
   };
 
-  const selectedChat = chats.find((c) => c.chatJid === selectedChatJid) || null;
+  const existingChat = chats.find((c) => c.chatJid === selectedChatJid) || null;
+  const selectedChat: WhatsAppInboxChat | null =
+    existingChat ||
+    (activeContactFallback && activeContactFallback.chatJid === selectedChatJid
+      ? {
+          ...activeContactFallback,
+          lastMessage: "",
+          lastTimestamp: Date.now(),
+          messageCount: 0,
+          messages: [],
+        }
+      : null);
+
+  const normalizedQuery = searchQuery.trim().toLowerCase();
+  const filteredChats = normalizedQuery
+    ? chats.filter(
+        (c) =>
+          c.name.toLowerCase().includes(normalizedQuery) ||
+          c.phone.toLowerCase().includes(normalizedQuery) ||
+          c.lastMessage.toLowerCase().includes(normalizedQuery)
+      )
+    : chats;
+
+  const filteredContacts = normalizedQuery
+    ? contacts.filter(
+        (c) =>
+          c.name.toLowerCase().includes(normalizedQuery) ||
+          c.phone.toLowerCase().includes(normalizedQuery) ||
+          (c.pushName?.toLowerCase().includes(normalizedQuery) ?? false)
+      )
+    : contacts;
 
   const handleSaveChatToLead = (chat: WhatsAppInboxChat) => {
     if (!onSaveToLead) return;
@@ -633,80 +692,172 @@ export const WhatsAppConnectCard: React.FC<WhatsAppConnectCardProps> = ({
 
             {/* 2-Pane WhatsApp Message Inbox */}
             <div className="border border-slate-200 rounded-2xl overflow-hidden grid grid-cols-1 md:grid-cols-3 min-h-[430px] bg-slate-50">
-              {/* Left Pane: Chats List with Saved Name & Profile Pic */}
+              {/* Left Pane: Chats & Synced Contacts (WhatsApp Web style) */}
               <div
                 className={cn(
                   "bg-white border-b md:border-b-0 md:border-r border-slate-200 flex-col",
                   mobilePane === "chat" && selectedChat ? "hidden md:flex" : "flex"
                 )}
               >
-                <div className="px-4 py-3 border-b border-slate-200 bg-slate-50 flex items-center justify-between">
-                  <div className="flex items-center space-x-2 text-xs font-bold text-slate-700">
-                    <Inbox className="w-4 h-4 text-[#128c7e]" />
-                    <span>WhatsApp Inbox ({chats.length})</span>
+                {/* Chats / Contacts Tabs */}
+                <div className="px-3 pt-2.5 pb-2 border-b border-slate-200 bg-slate-50 space-y-2">
+                  <div className="grid grid-cols-2 gap-1 bg-slate-200/70 p-0.5 rounded-xl text-xs font-semibold">
+                    <button
+                      type="button"
+                      onClick={() => setSidebarTab("chats")}
+                      className={cn(
+                        "flex items-center justify-center space-x-1.5 py-1.5 rounded-lg transition-all",
+                        sidebarTab === "chats"
+                          ? "bg-white text-[#008069] shadow-2xs"
+                          : "text-slate-600 hover:text-slate-900"
+                      )}
+                    >
+                      <Inbox className="w-3.5 h-3.5" />
+                      <span>Chats ({chats.length})</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setSidebarTab("contacts")}
+                      className={cn(
+                        "flex items-center justify-center space-x-1.5 py-1.5 rounded-lg transition-all",
+                        sidebarTab === "contacts"
+                          ? "bg-white text-[#008069] shadow-2xs"
+                          : "text-slate-600 hover:text-slate-900"
+                      )}
+                    >
+                      <Users className="w-3.5 h-3.5" />
+                      <span>Contacts ({contacts.length})</span>
+                    </button>
                   </div>
-                  <span className="text-[10px] font-medium text-emerald-700 bg-emerald-50 px-2 py-0.5 rounded-full">
-                    Live
-                  </span>
+
+                  {/* WhatsApp Web Style Search */}
+                  <div className="relative">
+                    <Search className="w-3.5 h-3.5 absolute left-2.5 top-1/2 -translate-y-1/2 text-slate-400" />
+                    <input
+                      type="text"
+                      value={searchQuery}
+                      onChange={(e) => setSearchQuery(e.target.value)}
+                      placeholder={
+                        sidebarTab === "chats"
+                          ? "Search chats or numbers..."
+                          : "Search saved contacts..."
+                      }
+                      className="w-full pl-8 pr-3 py-1.5 bg-white rounded-lg border border-slate-200 text-xs focus:outline-none focus:ring-2 focus:ring-[#128c7e]"
+                    />
+                  </div>
                 </div>
 
-                <div className="flex-1 overflow-y-auto max-h-[390px] divide-y divide-slate-100">
-                  {chats.length === 0 ? (
+                <div className="flex-1 overflow-y-auto max-h-[360px] divide-y divide-slate-100">
+                  {sidebarTab === "chats" ? (
+                    filteredChats.length === 0 ? (
+                      <div className="p-6 text-center text-xs text-slate-400 space-y-2">
+                        <MessageCircle className="w-8 h-8 mx-auto text-slate-300" />
+                        <p className="font-medium text-slate-500">
+                          {searchQuery ? "No matching chats" : "No messages yet"}
+                        </p>
+                        <p>
+                          Switch to <strong>Contacts ({contacts.length})</strong> to start a chat
+                          with any saved WhatsApp contact.
+                        </p>
+                      </div>
+                    ) : (
+                      filteredChats.map((chat) => {
+                        const isActive = chat.chatJid === selectedChat?.chatJid;
+                        return (
+                          <button
+                            key={chat.chatJid}
+                            type="button"
+                            onClick={() => {
+                              setActiveContactFallback(null);
+                              setSelectedChatJid(chat.chatJid);
+                              setMobilePane("chat");
+                            }}
+                            className={cn(
+                              "w-full text-left px-4 py-3 hover:bg-slate-50 transition-colors flex items-start space-x-3",
+                              isActive && "bg-[#e7f8f4]"
+                            )}
+                          >
+                            <ContactAvatar
+                              profilePicUrl={chat.profilePicUrl}
+                              name={chat.name}
+                              size="md"
+                            />
+                            <div className="flex-1 min-w-0">
+                              <div className="flex items-center justify-between gap-1">
+                                <div className="flex items-center gap-1.5 min-w-0">
+                                  <span className="font-bold text-xs text-slate-900 truncate">
+                                    {chat.name}
+                                  </span>
+                                  {chat.isSavedContact && (
+                                    <span className="text-[9px] font-semibold px-1.5 py-0.2 rounded bg-emerald-100 text-emerald-800 flex-shrink-0">
+                                      Saved
+                                    </span>
+                                  )}
+                                </div>
+                                <span className="text-[10px] text-slate-400 flex-shrink-0">
+                                  {new Date(chat.lastTimestamp).toLocaleTimeString([], {
+                                    hour: "2-digit",
+                                    minute: "2-digit",
+                                  })}
+                                </span>
+                              </div>
+                              {chat.name !== chat.phone && (
+                                <span className="block text-[10px] font-mono text-slate-400 truncate">
+                                  {chat.phone}
+                                </span>
+                              )}
+                              <p className="text-[11px] text-slate-500 truncate mt-0.5">
+                                {chat.lastMessage}
+                              </p>
+                            </div>
+                          </button>
+                        );
+                      })
+                    )
+                  ) : filteredContacts.length === 0 ? (
                     <div className="p-6 text-center text-xs text-slate-400 space-y-2">
-                      <MessageCircle className="w-8 h-8 mx-auto text-slate-300" />
-                      <p className="font-medium text-slate-500">No messages yet</p>
-                      <p>
-                        Incoming &amp; outgoing texts, images, and voice notes will appear here.
+                      <Users className="w-8 h-8 mx-auto text-slate-300" />
+                      <p className="font-medium text-slate-500">
+                        {searchQuery ? "No matching contacts" : "Syncing WhatsApp contacts..."}
                       </p>
+                      <p>Saved contacts from your WhatsApp account appear here automatically.</p>
                     </div>
                   ) : (
-                    chats.map((chat) => {
-                      const isActive = chat.chatJid === selectedChat?.chatJid;
+                    filteredContacts.map((contact) => {
+                      const isActive = contact.chatJid === selectedChat?.chatJid;
                       return (
                         <button
-                          key={chat.chatJid}
+                          key={contact.chatJid}
                           type="button"
                           onClick={() => {
-                            setSelectedChatJid(chat.chatJid);
+                            setActiveContactFallback(contact);
+                            setSelectedChatJid(contact.chatJid);
                             setMobilePane("chat");
                           }}
                           className={cn(
-                            "w-full text-left px-4 py-3 hover:bg-slate-50 transition-colors flex items-start space-x-3",
+                            "w-full text-left px-4 py-3 hover:bg-slate-50 transition-colors flex items-center space-x-3",
                             isActive && "bg-[#e7f8f4]"
                           )}
                         >
                           <ContactAvatar
-                            profilePicUrl={chat.profilePicUrl}
-                            name={chat.name}
+                            profilePicUrl={contact.profilePicUrl}
+                            name={contact.name}
                             size="md"
                           />
                           <div className="flex-1 min-w-0">
-                            <div className="flex items-center justify-between gap-1">
-                              <div className="flex items-center gap-1.5 min-w-0">
-                                <span className="font-bold text-xs text-slate-900 truncate">
-                                  {chat.name}
+                            <div className="flex items-center gap-1.5">
+                              <span className="font-bold text-xs text-slate-900 truncate">
+                                {contact.name}
+                              </span>
+                              {contact.isSavedContact && (
+                                <span className="text-[9px] font-semibold px-1.5 py-0.2 rounded bg-emerald-100 text-emerald-800 flex-shrink-0">
+                                  Saved
                                 </span>
-                                {chat.isSavedContact && (
-                                  <span className="text-[9px] font-semibold px-1.5 py-0.2 rounded bg-emerald-100 text-emerald-800 flex-shrink-0">
-                                    Saved
-                                  </span>
-                                )}
-                              </div>
-                              <span className="text-[10px] text-slate-400 flex-shrink-0">
-                                {new Date(chat.lastTimestamp).toLocaleTimeString([], {
-                                  hour: "2-digit",
-                                  minute: "2-digit",
-                                })}
-                              </span>
+                              )}
                             </div>
-                            {chat.name !== chat.phone && (
-                              <span className="block text-[10px] font-mono text-slate-400 truncate">
-                                {chat.phone}
-                              </span>
-                            )}
-                            <p className="text-[11px] text-slate-500 truncate mt-0.5">
-                              {chat.lastMessage}
-                            </p>
+                            <span className="block text-[11px] font-mono text-slate-500 truncate mt-0.5">
+                              {contact.phone}
+                            </span>
                           </div>
                         </button>
                       );

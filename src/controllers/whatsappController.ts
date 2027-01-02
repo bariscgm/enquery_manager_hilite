@@ -36,6 +36,14 @@ export const WhatsAppController = {
     };
   },
 
+  async getContacts(query?: string) {
+    const contacts = await WhatsAppModel.getContacts(query);
+    return {
+      success: true,
+      data: contacts,
+    };
+  },
+
   getMedia(id: string) {
     if (!id) return null;
     return WhatsAppModel.getMedia(id);
