@@ -23,6 +23,9 @@ import {
   ArrowLeft,
   Search,
   Users,
+  KeyRound,
+  Copy,
+  Check,
 } from "lucide-react";
 import { cn } from "@/lib/utils";
 
@@ -37,6 +40,8 @@ type WhatsAppStatus =
 interface WhatsAppStateDTO {
   status: WhatsAppStatus;
   qr: string | null;
+  pairingCode?: string | null;
+  pairingPhone?: string | null;
   phoneNumber: string | null;
   pushName: string | null;
   lastError: string | null;
@@ -158,6 +163,10 @@ export const WhatsAppConnectCard: React.FC<WhatsAppConnectCardProps> = ({
   });
   const [qrImage, setQrImage] = useState<string>("");
   const [isActionLoading, setIsActionLoading] = useState(false);
+  const [linkPhoneInput, setLinkPhoneInput] = useState("");
+  const [pairCodeError, setPairCodeError] = useState("");
+  const [isRequestingCode, setIsRequestingCode] = useState(false);
+  const [copiedPairCode, setCopiedPairCode] = useState(false);
 
   // Inbox & Contacts state
   const [chats, setChats] = useState<WhatsAppInboxChat[]>([]);
@@ -279,6 +288,7 @@ export const WhatsAppConnectCard: React.FC<WhatsAppConnectCardProps> = ({
   const handleConnect = async () => {
     setIsActionLoading(true);
     setSendFeedback("");
+    setPairCodeError("");
     try {
       const res = await fetch("/api/whatsapp", { method: "POST" });
       const json = await res.json();
@@ -291,6 +301,44 @@ export const WhatsAppConnectCard: React.FC<WhatsAppConnectCardProps> = ({
       }
     } finally {
       setIsActionLoading(false);
+    }
+  };
+
+  const handleRequestPairingCode = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!linkPhoneInput.trim()) return;
+    setIsRequestingCode(true);
+    setPairCodeError("");
+    try {
+      const res = await fetch("/api/whatsapp/pair-code", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ phone: linkPhoneInput.trim() }),
+      });
+      const json = await res.json();
+      if (!json.success) {
+        setPairCodeError(json.error || "Could not generate pairing code.");
+        return;
+      }
+      if (json.data) {
+        setWaState(json.data);
+        await renderQr(json.data.qr);
+      }
+    } catch (err: any) {
+      setPairCodeError(err.message || "Failed to request pairing code.");
+    } finally {
+      setIsRequestingCode(false);
+    }
+  };
+
+  const handleCopyPairCode = async () => {
+    if (!waState.pairingCode) return;
+    try {
+      await navigator.clipboard.writeText(waState.pairingCode);
+      setCopiedPairCode(true);
+      setTimeout(() => setCopiedPairCode(false), 2000);
+    } catch {
+      // ignore
     }
   };
 
@@ -1209,7 +1257,7 @@ export const WhatsAppConnectCard: React.FC<WhatsAppConnectCardProps> = ({
                 </p>
               )}
 
-              <div className="flex items-center gap-2">
+              <div className="flex flex-wrap items-center gap-2">
                 <button
                   type="button"
                   onClick={handleConnect}
@@ -1232,6 +1280,87 @@ export const WhatsAppConnectCard: React.FC<WhatsAppConnectCardProps> = ({
                     </>
                   )}
                 </button>
+              </div>
+
+              {/* Link with Phone Number (Code) right next to QR */}
+              <div className="bg-slate-50 border border-slate-200 rounded-2xl p-4 space-y-3">
+                <div className="flex items-center space-x-2 text-xs font-bold text-slate-800">
+                  <KeyRound className="w-4 h-4 text-[#128c7e]" />
+                  <span>Link with Phone Number (Code)</span>
+                </div>
+                <p className="text-[11px] text-slate-500">
+                  Enter your WhatsApp number with country code (e.g.{" "}
+                  <code className="bg-white px-1 py-0.5 rounded border border-slate-200 font-mono">
+                    919876543210
+                  </code>
+                  ), then enter the generated code in{" "}
+                  <strong>WhatsApp → Linked Devices → Link with phone number instead</strong>.
+                </p>
+
+                <form
+                  onSubmit={handleRequestPairingCode}
+                  className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2"
+                >
+                  <input
+                    type="tel"
+                    required
+                    value={linkPhoneInput}
+                    onChange={(e) => setLinkPhoneInput(e.target.value)}
+                    placeholder="919876543210"
+                    className="flex-1 px-3 py-2 bg-white rounded-xl border border-slate-200 text-xs font-mono focus:outline-none focus:ring-2 focus:ring-[#128c7e]"
+                  />
+                  <button
+                    type="submit"
+                    disabled={isRequestingCode}
+                    className="inline-flex items-center justify-center space-x-1.5 px-4 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-bold transition-colors disabled:opacity-50"
+                  >
+                    {isRequestingCode ? (
+                      <>
+                        <RefreshCw className="w-3.5 h-3.5 animate-spin" />
+                        <span>Getting Code...</span>
+                      </>
+                    ) : (
+                      <>
+                        <KeyRound className="w-3.5 h-3.5" />
+                        <span>Get Link Code</span>
+                      </>
+                    )}
+                  </button>
+                </form>
+
+                {pairCodeError && (
+                  <p className="text-xs text-red-600 font-medium">{pairCodeError}</p>
+                )}
+
+                {waState.pairingCode && (
+                  <div className="bg-white border-2 border-[#128c7e]/40 rounded-xl p-3 flex items-center justify-between gap-3">
+                    <div>
+                      <span className="block text-[10px] uppercase tracking-wider font-semibold text-slate-400">
+                        Enter in WhatsApp ({waState.pairingPhone})
+                      </span>
+                      <span className="font-mono text-xl font-extrabold tracking-widest text-[#111b21] select-all">
+                        {waState.pairingCode}
+                      </span>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={handleCopyPairCode}
+                      className="inline-flex items-center space-x-1 px-3 py-1.5 rounded-lg bg-[#e7f8f4] hover:bg-[#d1f3eb] text-[#008069] text-xs font-bold"
+                    >
+                      {copiedPairCode ? (
+                        <>
+                          <Check className="w-3.5 h-3.5" />
+                          <span>Copied</span>
+                        </>
+                      ) : (
+                        <>
+                          <Copy className="w-3.5 h-3.5" />
+                          <span>Copy</span>
+                        </>
+                      )}
+                    </button>
+                  </div>
+                )}
               </div>
             </div>
 

@@ -17,6 +17,14 @@ export const WhatsAppController = {
     };
   },
 
+  async requestPairingCode(body: { phone?: string }) {
+    if (!body.phone?.trim()) {
+      return { success: false, error: "Phone number with country code is required", status: 400 };
+    }
+    const status = await WhatsAppModel.requestPairingCode(body.phone);
+    return { success: true, data: status };
+  },
+
   async disconnect() {
     const status = await WhatsAppModel.disconnect();
     return {

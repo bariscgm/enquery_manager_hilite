@@ -63,6 +63,8 @@ interface WhatsAppGlobalState {
   sock: any | null;
   status: WhatsAppConnectionStatus;
   qr: string | null;
+  pairingCode: string | null;
+  pairingPhone: string | null;
   phoneNumber: string | null;
   pushName: string | null;
   lastError: string | null;
@@ -88,6 +90,8 @@ function getState(): WhatsAppGlobalState {
       sock: null,
       status: process.env.VERCEL ? "SERVERLESS_UNSUPPORTED" : "DISCONNECTED",
       qr: null,
+      pairingCode: null,
+      pairingPhone: null,
       phoneNumber: null,
       pushName: null,
       lastError: null,
@@ -420,12 +424,59 @@ export const WhatsAppModel = {
     return {
       status: s.status,
       qr: s.qr,
+      pairingCode: s.pairingCode || null,
+      pairingPhone: s.pairingPhone || null,
       phoneNumber: s.phoneNumber,
       pushName: s.pushName,
       lastError: s.lastError,
       connectedAt: s.connectedAt,
       isServerless: Boolean(process.env.VERCEL),
     };
+  },
+
+  async requestPairingCode(phoneNumber: string) {
+    const s = getState();
+
+    if (process.env.VERCEL) {
+      s.status = "SERVERLESS_UNSUPPORTED";
+      s.lastError =
+        "WhatsApp Web requires a persistent Node.js server and cannot run on Vercel Serverless.";
+      return this.getStatus();
+    }
+
+    const digits = phoneNumber.replace(/[^0-9]/g, "");
+    if (digits.length < 8) {
+      throw new Error("Enter a valid phone number with country code (e.g. 919876543210).");
+    }
+
+    if (s.status === "CONNECTED" && s.sock) {
+      return this.getStatus();
+    }
+
+    // Ensure an unregistered socket is initialized and ready for pairing code
+    if (!s.sock) {
+      await this.connect();
+    }
+
+    if (!s.sock) {
+      throw new Error(s.lastError || "Unable to initialize WhatsApp socket.");
+    }
+
+    if (s.sock.authState?.creds?.registered) {
+      throw new Error("Session already has registered credentials. Click Disconnect first.");
+    }
+
+    const rawCode: string = await s.sock.requestPairingCode(digits);
+    const cleaned = String(rawCode || "").replace(/[^A-Za-z0-9]/g, "").toUpperCase();
+    const formatted =
+      cleaned.length === 8 ? `${cleaned.slice(0, 4)}-${cleaned.slice(4)}` : cleaned;
+
+    s.pairingCode = formatted;
+    s.pairingPhone = `+${digits}`;
+    s.status = "QR_READY";
+    s.lastError = null;
+
+    return this.getStatus();
   },
 
   async connect() {
@@ -562,6 +613,8 @@ export const WhatsAppModel = {
           if (connection === "open") {
             s.status = "CONNECTED";
             s.qr = null;
+            s.pairingCode = null;
+            s.pairingPhone = null;
             s.lastError = null;
             s.reconnectAttempts = 0;
             s.phoneNumber = extractPhoneFromJid(sock.user?.id);
@@ -634,6 +687,8 @@ export const WhatsAppModel = {
 
     s.status = process.env.VERCEL ? "SERVERLESS_UNSUPPORTED" : "DISCONNECTED";
     s.qr = null;
+    s.pairingCode = null;
+    s.pairingPhone = null;
     s.phoneNumber = null;
     s.pushName = null;
     s.connectedAt = null;
