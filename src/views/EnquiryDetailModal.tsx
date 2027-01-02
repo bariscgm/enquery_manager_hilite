@@ -174,9 +174,23 @@ export const EnquiryDetailModal: React.FC<EnquiryDetailModalProps> = ({
                 </div>
               </div>
 
-              <div className="text-xs text-slate-600 border-t border-slate-200/60 pt-2">
-                <span>Source: </span>
-                <span className="font-semibold text-slate-800">{enquiry.source}</span>
+              <div className="text-xs text-slate-600 border-t border-slate-200/60 pt-2 space-y-1">
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <span>Source:</span>
+                  <span
+                    className={cn(
+                      "inline-flex items-center gap-1 font-semibold px-2 py-0.5 rounded-lg",
+                      enquiry.source.startsWith("WhatsApp")
+                        ? "bg-emerald-100 text-emerald-800 border border-emerald-200"
+                        : "text-slate-800"
+                    )}
+                  >
+                    {enquiry.source.startsWith("WhatsApp") && (
+                      <MessageCircle className="w-3 h-3 text-emerald-600" />
+                    )}
+                    <span>{enquiry.source}</span>
+                  </span>
+                </div>
                 {enquiry.category && (
                   <div className="mt-1 flex items-center gap-1">
                     <span
@@ -252,6 +266,18 @@ export const EnquiryDetailModal: React.FC<EnquiryDetailModalProps> = ({
               </div>
             </div>
           </div>
+
+          {/* Notes & Saved Account Context */}
+          {enquiry.notes && (
+            <div className="bg-white rounded-2xl border border-slate-200 p-4 space-y-2">
+              <h4 className="text-xs font-bold uppercase tracking-wider text-slate-400">
+                Notes &amp; Source Context
+              </h4>
+              <p className="text-xs text-slate-700 whitespace-pre-wrap bg-slate-50 p-3 rounded-xl border border-slate-100 leading-relaxed">
+                {enquiry.notes}
+              </p>
+            </div>
+          )}
 
           {/* Quick Status Transition Form */}
           <div className="bg-gradient-to-r from-blue-50/70 to-indigo-50/70 p-4 rounded-2xl border border-blue-200/80">

@@ -508,12 +508,21 @@ export const WhatsAppConnectCard: React.FC<WhatsAppConnectCardProps> = ({
     const cleanDigits = chat.phone.replace(/[^0-9]/g, "");
     const formattedPhone = cleanDigits ? `+${cleanDigits}` : chat.phone;
 
+    const accountPhone = waState.phoneNumber
+      ? `+${waState.phoneNumber.replace(/[^0-9]/g, "")}`
+      : null;
+    const accountParts = [waState.pushName, accountPhone].filter(Boolean);
+    const accountLabel =
+      accountParts.length > 0
+        ? accountParts.join(" • ")
+        : activeSessionId || "Default";
+
     onSaveToLead({
       customerName: chat.savedName || chat.pushName || chat.name,
       customerPhone: formattedPhone,
       productSummary: latestIncoming?.text || chat.lastMessage || "WhatsApp enquiry",
-      notes: `Imported from WhatsApp chat (${formattedPhone}):\n${recentContext}`,
-      source: "WhatsApp",
+      notes: `Saved from WhatsApp Account: ${accountLabel}\nImported from WhatsApp chat (${formattedPhone}):\n${recentContext}`,
+      source: `WhatsApp (${accountLabel})`,
     });
   };
 

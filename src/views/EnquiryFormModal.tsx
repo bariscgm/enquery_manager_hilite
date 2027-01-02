@@ -437,6 +437,14 @@ export const EnquiryFormModal: React.FC<EnquiryFormModalProps> = ({
                 onChange={(e) => setSource(e.target.value)}
                 className="w-full px-3 py-2 bg-slate-50 rounded-xl border border-slate-200 text-sm focus:bg-white focus:ring-2 focus:ring-blue-500"
               >
+                {source &&
+                  ![
+                    "WhatsApp",
+                    "Phone Call",
+                    "Direct Walk-in",
+                    "Website",
+                    "Referral",
+                  ].includes(source) && <option value={source}>{source}</option>}
                 <option value="WhatsApp">WhatsApp</option>
                 <option value="Phone Call">Phone Call</option>
                 <option value="Direct Walk-in">Direct Walk-in</option>
